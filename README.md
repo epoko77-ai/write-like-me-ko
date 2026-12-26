@@ -30,6 +30,8 @@ wlm은 문체를 느낌으로 두지 않고 **글을 쓸 때 사람이 고르는
 
 97항목 전체와 확인 방법은 [`docs/taxonomy.md`](docs/taxonomy.md)에, 데이터는 [`taxonomy/style-v2.json`](taxonomy/style-v2.json)에 있다.
 
+근거로 삼은 국어학, 문체론, 필자 판별 연구 65편은 [`docs/taxonomy-references.md`](docs/taxonomy-references.md)에 있다. 항목마다 어떤 연구가 무엇을 봤는지 적었고, 이은 문헌이 없는 항목도 밝혔다.
+
 ## 먼저 알아 둘 것
 
 - **내용 확인 목록을 꼭 읽는다.** 고쳐 쓰는 동안 뜻이 바뀌는 일이 있다. 목록도 완전하지 않다. 시험에서 큰 뜻 오류를 Sol로 고친 글에서 18개 중 15개, Claude로 고친 글에서 11개 중 11개 짚었다. 작은 오류는 더 놓친다. Sol로 잰 시험에서는 오류가 없다고 본 글에서도 평균 4.4곳을 짚었다. 중요한 글은 초안과 직접 견줘 본다.
@@ -96,7 +98,7 @@ python3 tools/run_tests.py        # 전체 시험을 나눠 동시에 돌린다
 - 동작 방식: `docs/how-it-works.md`. 호스트가 읽는 지침: `skill/SKILL.md`
 - 코드 주석의 `1-9`, `1-23` 같은 번호는 시험 번호다. `docs/evidence.md`에서 찾는다.
 - 적합성 시험: `spec/conformance/`. 다른 언어로 다시 구현할 때 같은 값을 내는지 맞춰 볼 합성 글과 기댓값이다.
-- 문체 분류체계: `docs/taxonomy.md`(읽는 문서), `taxonomy/style-v2.json`(데이터)
+- 문체 분류체계: `docs/taxonomy.md`(읽는 문서), `docs/taxonomy-references.md`(근거 문헌), `taxonomy/style-v2.json`과 `taxonomy/refs-v2.json`(데이터)
 - 자매 프로젝트 [im-not-ai](https://github.com/epoko77-ai/im-not-ai)는 AI 티를 지운다. wlm은 그 사람 티를 살린다.
 
 ## 자료 출처
