@@ -4,6 +4,7 @@
 """
 from __future__ import annotations
 
+import contextlib
 import io
 import json
 import re
@@ -92,6 +93,18 @@ class Runs(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         return r.stdout
 
+    def test_review_repeats_notice(self):
+        """승인할 목록이 있으면 안내는 목록 앞에서 한 번만. 승인 뒤 끝날 때는 되풀이하지 않는다."""
+        def shown(a):
+            b = io.StringIO()
+            with contextlib.redirect_stdout(b):
+                V._print(a)
+            return b.getvalue()
+        out = shown({"kind": "review", "run": Path("r")})
+        self.assertLess(out.rindex("SAY "), out.index("REVIEW "))
+        self.assertIn("RULE ", out)
+        self.assertNotIn("SAY ", shown({"kind": "done", "run": Path("r"), "told": True}))
+
     def test_symlinked_install(self):
         with tempfile.TemporaryDirectory() as d:
             d = Path(d)
@@ -102,6 +115,10 @@ class Runs(unittest.TestCase):
             tx = CONF / "texts"
             out = self.cli(script, d, "start", "--draft", str(tx / "long-1.md"), "--examples",
                            *(str(tx / f"short-{i}.md") for i in (1, 2, 3)), "--genre", C["genre"], "--dir", "run")
+            told = re.findall(r"^NOTICE (.+)$", out, re.M)  # 시작 안내는 첫 단계보다 먼저 나온다
+            self.assertEqual(told, list(V.NOTICE))
+            self.assertLess(out.rindex("NOTICE "), out.index("STEP 1"))
+            self.assertLess(out.index("RULE "), out.index("STEP 1"))
             ok = [{k: it[k] for k in ("구절", "바꿀 말", "할 일")} for it in C["edits"]["items"] if it["기대"] == "받음"]
             cut = {"구절": "많지 않아 직원들이", "바꿀 말": "많지 않았다. 직원들이", "할 일": "문장"}  # AI가 시키지 않은 나누기를 내도 버린다
             steps = []
@@ -120,6 +137,9 @@ class Runs(unittest.TestCase):
             self.assertEqual(steps, ["1", "2", "3", "4"])
             self.assertIn("DONE ", out)
             self.assertNotIn("SPLITS ", out)
+            self.assertEqual(re.findall(r"^SAY (.+)$", out, re.M), list(V.SAY))  # 승인 없이 끝나도 전송 안내를 다시 내보낸다
+            self.assertLess(out.rindex("SAY "), out.index("DONE "))
+            self.assertIn(f"RULE {V.RULE}\n", out)
             review = (d / "run" / "review.md").read_text(encoding="utf-8")
             self.assertNotIn("[나눔-", review)  # v1.8부터 긴 문장을 나누지 않는다
             final = (d / "run" / "final.md").read_text(encoding="utf-8")

@@ -34,7 +34,16 @@ from .measure_ko import CONJ_SET, ending_class, split_sentences
 from .restyle_ko import (MIN_DRAFT_CHARS, MIN_HANGUL, InputError, _check_text, _load_json, _n, _sha, examples_block, hangul_ratio,
                          load_text, mask_contacts, strip_fence)
 
-VERSION = "wlm-restyle-ko 1.8.0"
+VERSION = "wlm-restyle-ko 1.9.0"
+# 시작할 때 사용자에게 그대로 전할 안내. 지침에만 두면 호스트가 빼먹거나 줄여 말해서 코드가 내보낸다(12-26 호스트 확인)
+NOTICE = ("내용은 두고 문체만 바꿉니다. 그래도 뜻이 달라질 수 있어, 마지막에 확인할 곳을 목록으로 보여 드립니다.",
+          "초안과 예시 글은 지금 쓰는 AI 모델 회사로 전송됩니다. 예시 글의 이메일과 전화번호는 가리지만 모두 잡지는 못합니다.",
+          "원문 사본과 중간 결과가 작업 폴더 아래 _wlm/에 남습니다. 필요 없으면 지우세요.",
+          "고쳐 쓴 글의 문장이 그 사람보다 길어도 코드가 더 나누지는 않습니다. 짧은 문장을 쓰는 분이면 문장이 조금 길게 남을 수 있습니다.")
+# 끝에서 한 번 더 내보낸다. 시작 안내를 건너뛰거나(Claude Code) 시키지 않은 워드 파일을 만드는(Codex) 일이 되풀이됐다(12-26, 1.9.0 확인)
+SAY = ("초안과 예시 글은 지금 쓰는 AI 모델 회사로 전송됐습니다. 원문 사본은 _wlm/ 폴더에 남아 있으니 필요 없으면 지우세요.",
+       "뜻이 달라진 곳은 AI가 짚은 것이라 틀리거나 놓친 곳이 있을 수 있습니다. 중요한 글이면 초안과 한 번 견줘 보세요.")
+RULE = "결과 파일은 코드가 만드는 final.md 하나다. 초안이 워드나 한글 파일이어도 워드·한글·PDF 사본이나 미리보기를 만들지 않고, 문서 편집 스킬을 함께 쓰지 않는다. 사용자가 만들어 달라고 말했을 때만 만든다"
 HERE = Path(__file__).resolve().parent
 NORM_FILE = HERE / "data" / "norm-ko-v1.json"
 REG_FILE = HERE.parent / "taxonomy" / "style-v2.json"
@@ -54,6 +63,7 @@ REPORT_MIN = 0.2  # 줄글이 없는 예시에서만: 줄의 이 몫 이상이 �
 REPORT_KEY = "R.len_mean"  # 보고서와 평문체를 가르는 값(줄글 문장 길이)
 MIN_EXAMPLES, MAX_EXAMPLES = 3, 5
 MAX_TRY = 3
+LONG_DRAFT = 4000  # 확인 시험의 초안은 가장 긴 것이 2,200자쯤이었다(공백 제외)
 CONTEXT = 30  # 확인 목록에 보여 줄 앞뒤 글자 수
 
 # ───────────── 프롬프트 ─────────────
@@ -101,6 +111,7 @@ FIND = """너는 뜻 점검관이다. **JSON 하나만** 출력하라.
 출력 형식: {"고칠 곳": [{"구절": "...", "바꿀 말": "...", "초안 구절": "...", "유형": "...", "중대": false}]}
 """
 REPORT_KEEP = "- 이 글은 보고서다. 개조식 항목·제목·표 줄은 줄 나눔·기호·글자를 그대로 두고, 줄글 문단만 고쳐라.\n"
+MARKUP_KEEP = "- 제목·목록·표 줄은 줄 나눔·기호·글자를 그대로 두고, 줄글 문단만 고쳐라.\n"  # 초안에 마크다운 줄이 있을 때만
 RETRY_JSON = "\n\n[다시] 앞 출력을 받지 못했다({why}). 위 형식의 JSON 하나만 출력하라."
 RETRY_TEXT = "\n\n[다시] 앞 출력을 받지 못했다({why}). 고친 글의 본문 전체만 출력하라."
 
@@ -180,7 +191,7 @@ def dominant_reg(t: str) -> str | None:
 # 보고서 범위 재기(호출 0, stats/report-scope.json): 개조식 모양(기호·끝맺음·제목 번호)은 기관 서식이라 사람이 갈리지 않는다.
 # 그래서 줄글 문단만 측정·편집하고, 나머지 줄은 글자 그대로 제자리에 둔다.
 
-STRUCT_RE = re.compile(r"^\s*(?:#|\||<|\[|[-*•▪▶■◆◇□○●◎※❍◦·ㆍ∙ㅇ]\s|\d+[.)]\s|[가-하][.)]\s|[①-⑳]|\(\d+\)|\([가-하]\)|[ⅰ-ⅹⅠ-Ⅹ][.)])")
+STRUCT_RE = re.compile(r"^\s*(?:#|\||<|\[|>\s|```|[-*•▪▶■◆◇□○●◎※❍◦·ㆍ∙ㅇ]\s|\d+[.)]\s|[가-하][.)]\s|[①-⑳]|\(\d+\)|\([가-하]\)|[ⅰ-ⅹⅠ-Ⅹ][.)]|[^|\n]+\s\|\s)")  # 끝의 것은 바깥 줄표 없는 표의 줄
 SENT_END_RE = re.compile(r"[.?!…]['\"’”」』)\]]*\s*$")
 UNIT_RE = re.compile(r"[^\n]*\S[^\n]*")
 
@@ -191,9 +202,43 @@ def is_struct(line: str) -> bool:
     return bool(STRUCT_RE.match(line)) or (not SENT_END_RE.search(s) and len(s) <= 40)
 
 
+# 신문 글·수필에서도 AI 초안에는 마크다운 제목·목록·표가 흔하다. 이런 줄이 하나라도 있으면 보고서처럼 줄 배치를 지킨다.
+MARKUP_RE = re.compile(r"^\s*(?:#{1,6}\s|\|.*\||```|>\s|[-*•▪▶■◆◇□○●◎※]\s|\d+[.)]\s|:?-{3,}:?\s*\|)", re.M)
+
+
+def has_markup(t: str) -> bool:
+    """제목·목록·표 줄이 있는가. 기호 없는 소제목은 줄글 문단이 셋 이상이고 그 끝마다 부호가 있을 때만 제목으로 본다(부호를 안 쓰는 글과 가른다)."""
+    if MARKUP_RE.search(t):
+        return True
+    ls = [ln.strip() for ln in t.split("\n") if ln.strip()]
+    long_ = [ln for ln in ls if len(ln) > 80]
+    return len(long_) >= 3 and all(map(SENT_END_RE.search, long_)) and any(map(is_struct, ls))
+
+
 def struct_share(t: str) -> float:
     ls = [ln for ln in t.split("\n") if ln.strip()]
     return sum(map(is_struct, ls)) / len(ls) if ls else 0.0
+
+
+ITEM_RE = re.compile(r"^\s*(?:[-*•▪▶■◆◇□○●◎※❍◦·ㆍ∙ㅇ]|\d+[.)]|[가-하][.)])\s")
+
+
+def _kinds(units: list[str], seps: list[str]) -> list[str]:
+    """줄마다 그대로 둘 줄(k)인지 줄글(p)인지. 코드 울타리 안과, 목록 항목에 들여 써서 이은 줄도 그대로 둔다."""
+    out, fence, item = [], False, False
+    for u, s in zip(units, seps):
+        if u.lstrip().startswith("```"):
+            fence, k = not fence, True
+        elif fence:
+            k = True
+        else:
+            k = is_struct(u)
+            if not k and item and re.match(r"(?: {2,}|\t)", u) and "\n" not in s.replace("\n", "", 1):
+                k = True
+            elif not k or not re.match(r"(?: {2,}|\t)", u) or ITEM_RE.match(u):
+                item = bool(ITEM_RE.match(u))
+        out.append("k" if k else "p")
+    return out
 
 
 def report_layout(t: str) -> dict:
@@ -202,8 +247,7 @@ def report_layout(t: str) -> dict:
     units = [m.group(0) for m in ms]
     seps = [t[:ms[0].start()] if ms else t] + [t[ms[i - 1].end():ms[i].start()] for i in range(1, len(ms))]
     tail = t[ms[-1].end():] if ms else ""
-    kinds = ["k" if is_struct(u) else "p" for u in units]
-    return {"units": units, "seps": seps, "tail": tail, "kinds": kinds}
+    return {"units": units, "seps": seps, "tail": tail, "kinds": _kinds(units, seps)}
 
 
 def report_prose(L: dict) -> str:
@@ -270,6 +314,22 @@ def struct_lines(t: str) -> list[str]:
     """그대로 둬야 하는 줄(확인용)."""
     L = report_layout(t)
     return [u.strip() for u, k in zip(L["units"], L["kinds"]) if k == "k"]
+
+
+KEEP_WHY = "제목·목록·표 줄이 초안과 다르다. 초안의 이 줄 {n}개를 빠짐없이, 같은 차례로, 글자 그대로 두고 새로 만들지 마라"
+
+
+def keep_struct(draft: str, raw: str) -> str | None:
+    """고쳐 쓴 글의 제목·목록·표 줄을 초안의 줄로 되돌린 글. 줄 수나 짝이 맞지 않으면 None(어느 줄을 고친 것인지 알 수 없다)."""
+    A, B = report_layout(draft), report_layout(raw)
+    want = [u for u, k in zip(A["units"], A["kinds"]) if k == "k"]
+    have = [u for u, k in zip(B["units"], B["kinds"]) if k == "k"]
+    if [x.strip() for x in want] == [x.strip() for x in have]:
+        return raw
+    if len(want) != len(have) or any(difflib.SequenceMatcher(None, NS(x), NS(y), autojunk=False).ratio() < 0.5 for x, y in zip(want, have)):
+        return None
+    it = iter(want)
+    return "".join(s + (next(it) if k == "k" else u) for u, s, k in zip(B["units"], B["seps"], B["kinds"])) + B["tail"]
 
 
 def _gauss_cost(vs: list[float], c: dict) -> float:
@@ -947,7 +1007,7 @@ def _around(s: str, w: str) -> str:
 
 
 def review_md(items: list[dict], failed_find: bool, splits: list[dict] | None = None, conds: list[dict] | None = None) -> str:
-    L = ["# 내용 확인 목록", ""]
+    L = ["# 내용 확인 목록", "", "초안과 예시 글은 지금 쓰는 AI 모델 회사로 전송됐고, 원문 사본은 이 목록과 같은 폴더에 남아 있습니다.", ""]
     if failed_find:
         L += ["**내용 확인 실패:** 확인 단계의 출력을 받지 못했습니다. 목록이 비어 있어도, 내용이 바뀐 곳이 없다는 뜻이 아닙니다.", ""]
     ok = [it for it in items if it["ok"]]
@@ -1095,16 +1155,22 @@ def start(draft: Path, examples: list[Path], run: Path | None = None, genre: str
         warn.append(f"예시 {'·'.join(map(str, short))}번이 500자(공백 제외)보다 짧습니다. 문체 근거가 모자랄 수 있습니다.")
     if len(exs) > 3:
         warn.append("확인 시험은 예시 3편 조건이었습니다. 4~5편이면 그 사람 범위가 넓어져 고칠 곳이 줄 수 있습니다.")
+    if len(_n(dr)) > LONG_DRAFT:
+        warn.append(f"초안이 깁니다({len(_n(dr)):,}자, 공백 제외). 확인 시험은 2,200자까지였습니다. 긴 글은 AI가 내용을 빠뜨리기 쉬우니 장이나 절로 나눠 넣기를 권합니다.")
     unknown = [iid for iid, e in ent.items() if e.get("status") == "모름"]
     if unknown:
         warn.append(f"예시 글에 근거가 모자라 재지 못한 항목: {', '.join(unknown)}. 이 항목은 고치지 않습니다.")
     S = {"version": VERSION, "created": time.strftime("%Y-%m-%dT%H:%M:%S"), "host_model": host_model,
          "genre": g, "genre_auto": auto, "genre_dist": dist, "n_examples": len(exs),
          "input_sha": {f.name: _sha(f.read_text(encoding="utf-8")) for f in sorted((run / "input").iterdir())},
-         "entries": ent, "warnings": warn, "stage": "rewrite", "try": 1, "log": {}}
+         "entries": ent, "markup": has_markup(dr), "warnings": warn, "stage": "rewrite", "try": 1, "log": {}}
+    if S["markup"] and g not in REPORT_GENRES:
+        warn.append(f"초안에 제목·목록·표 줄이 {len(struct_lines(dr))}줄 있습니다. 이 줄은 그대로 두고 줄글만 고칩니다. 줄글로 풀고 싶으면 초안에서 먼저 풀어 주세요.")
     if g == "보고서" and not struct_lines(dr):
         warn.append("초안에 개조식·제목 줄이 없습니다. 줄글 전체를 보고서 기준으로 고칩니다.")
     tpl = REWRITE if g not in REPORT_GENRES else REWRITE.replace("- 고친 글의 본문만 출력하라.", REPORT_KEEP.replace("보고서다", GENRE_IS[g]) + "- 고친 글의 본문만 출력하라.", 1)
+    if S["markup"] and g not in REPORT_GENRES:
+        tpl = tpl.replace("- 고친 글의 본문만 출력하라.", MARKUP_KEEP + "- 고친 글의 본문만 출력하라.", 1)
     with _locked(run):
         _issue(run, S, tpl.format(examples=examples_block(exs), draft=dr))
     return run, warn
@@ -1123,7 +1189,8 @@ def _issue(run: Path, S: dict, prompt: str) -> None:
 
 
 def _is_report(S: dict) -> bool:
-    return S.get("genre") in REPORT_GENRES
+    """줄 배치를 지키는 방식(제목·목록·표 줄은 그대로, 줄글만 고친다)으로 하는가. 보고서·논문이거나 글에 마크다운 줄이 있을 때다."""
+    return S.get("genre") in REPORT_GENRES or bool(S.get("markup"))
 
 
 def _plan_para(run: Path, S: dict, w1: str, exs: list[str]) -> None:
@@ -1176,6 +1243,14 @@ def _accept(run: Path, S: dict, out: str) -> str:
         if why:
             return why
         raw = strip_fence(out).strip()
+        if _is_report(S) and struct_lines(dr):  # 초안의 제목·목록·표 줄은 코드가 지킨다
+            fixed = keep_struct(dr, raw)
+            if fixed is None and S["try"] < MAX_TRY:
+                return KEEP_WHY.format(n=len(struct_lines(dr)))
+            if fixed is not None and fixed != raw:
+                S["log"]["struct_restored"] = sum(a != b for a, b in zip(struct_lines(dr), struct_lines(raw)))
+                raw = fixed
+        S["markup"] = S.get("markup", False) or has_markup(raw)
         b = "\n".join(ln.rstrip() for ln in raw.splitlines()) + "\n" if _is_report(S) else para_norm(raw)
         _made(run, S, "b.md", b)
         src = prose_of(b) if _is_report(S) else b
@@ -1404,6 +1479,13 @@ def _write_report(run: Path, S: dict) -> dict:
     return rep
 
 
+def _where(v, band, check: str) -> str:
+    """잰 값이 그 사람 범위의 어디인가(보고서에 보일 말)."""
+    if check == "판단 안 함" or not band:
+        return "재지 못함"
+    return "범위보다 작음" if v < band[0] - 1e-9 else "범위보다 큼" if v > band[1] + 1e-9 else "범위 안"
+
+
 def _kv(d: dict) -> str:
     return ", ".join(f"{k} {v}" for k, v in d.items()) or "없음"
 
@@ -1418,10 +1500,12 @@ def report_md(rep: dict) -> str:
     L.append(f"- 장르 규범: {rep['genre']}" + ("" if rep["genre"] == rep["genre_auto"] else f" (자동으로 고르면 {rep['genre_auto']})"))
     sk = rep["log"].get("struct")
     if sk:
-        L.append(f"- 보고서 모드: 개조식·제목 줄 {sk['lines']}줄은 글자 그대로 두고 줄글만 재고 고쳤습니다"
-                 + ("." if sk["kept_b_to_styled"] else ". **문체 교정에서 개조식 줄이 바뀌었습니다(버그). 알려 주세요.**"))
+        L.append(f"- {'보고서 모드: 개조식·제목' if rep['genre'] in REPORT_GENRES else '제목·목록·표'} 줄 {sk['lines']}줄은 글자 그대로 두고 줄글만 재고 고쳤습니다"
+                 + ("." if sk["kept_b_to_styled"] else ". **문체 교정에서 이 줄이 바뀌었습니다(버그). 알려 주세요.**"))
         if not sk["draft_to_b_same"]:
-            L.append("- 알림: 처음 고쳐 쓸 때 개조식·제목 줄이 초안과 달라졌습니다. 내용 확인 목록과 함께 초안과 견줘 보세요.")
+            L.append("- **알림: 제목·목록·표 줄이 초안과 다릅니다.** 세 번 다시 쓰게 했지만 맞지 않았습니다. 이 줄은 초안에서 옮겨 주세요.")
+        if rep["log"].get("struct_restored"):
+            L.append(f"- 처음 고쳐 쓸 때 AI가 바꾼 제목·목록·표 줄 {rep['log']['struct_restored']}줄을 코드가 초안의 글자로 되돌렸습니다.")
     m = rep.get("measure", {})
     cols = [k for k in ("b", "styled", "final") if k in m]
     head = {"b": "고쳐 쓴 글", "styled": "문체 교정 뒤", "final": "최종본"}
@@ -1429,7 +1513,7 @@ def report_md(rep: dict) -> str:
     for iid in ITEMS:
         e = rep["entries"][iid]
         band = "재지 못함" if e.get("status") == "모름" else f"{max(0.0, e['band'][0]):.2f}~{e['band'][1]:.2f}"  # 비율 값은 0 아래가 없다
-        cells = [f"{m[k][iid]['value']} ({m[k][iid]['check']})" if m[k][iid]["value"] is not None else "—" for k in cols]
+        cells = [f"{m[k][iid]['value']} ({_where(m[k][iid]['value'], e.get('band'), m[k][iid]['check'])})" if m[k][iid]["value"] is not None else "—" for k in cols]
         L.append(f"| {NAMES[iid]} | {band} | " + " | ".join(cells) + " |")
     L += ["", "## 한 일", ""]
     ed = rep["log"].get("edit")
@@ -1462,6 +1546,7 @@ def report_md(rep: dict) -> str:
     if ap is not None:
         L.append(f"- 승인해 고친 곳: {', '.join(f'[{k}]' for k in ap['applied']) or '없음'}"
                  + (". 고치지 않은 번호: " + ", ".join(f"[{f['no']}] {f['why']}" for f in ap["failed"]) if ap["failed"] else ""))
+    L += ["", "초안과 예시 글은 이 스킬을 돌린 AI 모델 회사로 전송됐습니다. 원문 사본과 중간 결과는 이 보고서와 같은 폴더에 있습니다. 필요 없으면 폴더째 지우세요."]
     return "\n".join(L) + "\n"
 
 
@@ -1473,6 +1558,12 @@ def status(run: Path) -> dict:
 
 # ───────────── 명령 ─────────────
 
+def _say() -> None:
+    print("FIRST 결과나 목록보다 먼저, 아래 SAY 두 줄을 사용자에게 보내는 말 맨 앞에 그대로 적는다")
+    for s in SAY:
+        print(f"SAY {s}")
+
+
 def _print(a: dict) -> None:
     if a["kind"] == "step":
         print(f"STEP {STEP_NO[a['stage']]} ({STAGES[a['stage']][2]})")
@@ -1482,14 +1573,19 @@ def _print(a: dict) -> None:
         print(f"OUTPUT {a['output']}")
     elif a["kind"] == "review":
         run = a["run"]
+        _say()
         print(f"REVIEW {run / 'review.md'}")
         print(f"STYLED {run / 'styled.md'}")
         print(f"REPORT {run / 'report.md'}")
+        print(f"RULE {RULE}")
         print(f'NEXT 사용자 답을 받은 뒤: approve "{run}" --all | --none | --pick 1,3')
     elif a["kind"] == "done":
         run = a["run"]
+        if not a.get("told"):  # 승인을 거쳐 왔으면 목록을 보여 줄 때 이미 말했다
+            _say()
         print(f"DONE {run / 'final.md'}")
         print(f"REPORT {run / 'report.md'}")
+        print(f"RULE {RULE}")
         if a.get("failed_find"):
             print(f"CHECKFAIL {run / 'review.md'}")
         elif a.get("manual"):
@@ -1526,8 +1622,12 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.cmd == "start":
             run, warn = start(args.draft, args.examples, args.dir, args.genre, args.host_model)
+            print("FIRST 다른 일을 하기 전에, 아래 NOTICE 네 줄을 사용자에게 보내는 말 하나에 그대로 적는다")
+            for n in NOTICE:
+                print(f"NOTICE {n}")
             for w in warn:
                 print(f"WARN {w}")
+            print(f"RULE {RULE}")  # 워드 초안이면 Codex의 문서 스킬이 시작하자마자 사본을 준비한다
             print(f"RUN {run}")
             _print(next_action(run))
         elif args.cmd == "next":
@@ -1544,7 +1644,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"APPLIED {','.join(map(str, r['applied'])) or '없음'}")
             for f in r["failed"]:
                 print(f"SKIPPED {f['no']} ({f['why']})")
-            _print({"kind": "done"} | r)
+            _print({"kind": "done", "told": True} | r)
         elif args.cmd == "status":
             print(json.dumps(status(args.run), ensure_ascii=False, indent=1))
     except InputError as e:

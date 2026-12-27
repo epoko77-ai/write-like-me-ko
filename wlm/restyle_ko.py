@@ -33,6 +33,7 @@ import time
 import unicodedata
 from pathlib import Path
 
+from . import docfile_ko
 from . import guard_ko as GD
 from . import ingest
 from . import surface_ko as SK
@@ -213,7 +214,11 @@ def load_text(path: Path) -> str:
         raw = path.read_bytes()
     except OSError as e:
         raise InputError(f"파일을 읽지 못했습니다: {path} ({e.strerror or e})") from None
-    return strip_front_matter(ingest.normalize(ingest.decode(raw))).strip() + "\n"
+    try:
+        doc = docfile_ko.text_of(raw, path.name)
+    except docfile_ko.DocError as e:
+        raise InputError(f"{path.name}: {e}") from None
+    return strip_front_matter(ingest.normalize(doc if doc is not None else ingest.decode(raw))).strip() + "\n"
 
 
 def units(text: str) -> list[tuple[int, int, int]]:

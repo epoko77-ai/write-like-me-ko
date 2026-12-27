@@ -12,7 +12,7 @@ if sys.version_info < (3, 11):
 
 root = Path(os.environ.get("WLM_HOME") or Path(__file__).resolve().parents[2])
 if not (root / "wlm" / "restyle_v1_ko.py").exists():
-    sys.exit(f"ERROR wlm 패키지를 찾지 못했습니다: {root}. 저장소를 심링크로 설치했는지 확인하거나 WLM_HOME을 저장소 루트로 지정하세요.")
+    sys.exit(f"ERROR wlm 패키지를 찾지 못했습니다: {root}. README의 설치 방법대로 저장소를 통째로 설치했는지 확인하거나 WLM_HOME을 저장소 루트로 지정하세요.")
 sys.path.insert(0, str(root))
 
 from wlm.restyle_v1_ko import main  # noqa: E402
