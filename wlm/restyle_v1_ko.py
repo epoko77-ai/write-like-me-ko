@@ -34,7 +34,7 @@ from .measure_ko import CONJ_SET, ending_class, split_sentences
 from .restyle_ko import (MIN_DRAFT_CHARS, MIN_HANGUL, InputError, _check_text, _load_json, _n, _sha, examples_block, hangul_ratio,
                          load_text, mask_contacts, strip_fence)
 
-VERSION = "wlm-restyle-ko 1.10.0"
+VERSION = "wlm-restyle-ko 1.10.1"
 # 시작할 때 사용자에게 그대로 전할 안내. 지침에만 두면 호스트가 빼먹거나 줄여 말해서 코드가 내보낸다(12-26 호스트 확인)
 NOTICE = ("내용은 두고 문체만 바꿉니다. 그래도 뜻이 달라질 수 있어, 마지막에 확인할 곳을 목록으로 보여 드립니다.",
           "초안과 예시 글은 지금 쓰는 AI 모델 회사로 전송됩니다. 예시 글의 이메일과 전화번호는 가리지만 모두 잡지는 못합니다.",
@@ -43,7 +43,8 @@ NOTICE = ("내용은 두고 문체만 바꿉니다. 그래도 뜻이 달라질 �
 # 끝에서 한 번 더 내보낸다. 시작 안내를 건너뛰거나(Claude Code) 시키지 않은 워드 파일을 만드는(Codex) 일이 되풀이됐다(12-26, 1.9.0 확인)
 SAY = ("초안과 예시 글은 지금 쓰는 AI 모델 회사로 전송됐습니다. 원문 사본은 _wlm/ 폴더에 남아 있으니 필요 없으면 지우세요.",
        "뜻이 달라진 곳은 AI가 짚은 것이라 틀리거나 놓친 곳이 있을 수 있습니다. 중요한 글이면 초안과 한 번 견줘 보세요.")
-RULE = "결과 파일은 코드가 만드는 final.md 하나다. 초안이 워드나 한글 파일이어도 워드·한글·PDF 사본이나 미리보기를 만들지 않고, 문서 편집 스킬을 함께 쓰지 않는다. 사용자가 만들어 달라고 말했을 때만 만든다"
+# 승인 답을 받은 Codex가 최종본을 사용자의 초안 파일에 덮어썼다(12-30, 공개판 1.10.0 확인). 지침 본문에만 있던 말을 단계마다 내보낸다
+RULE = "사용자의 초안과 예시 글 파일에는 아무것도 쓰지 않는다. 고쳐 달라는 말은 초안 파일을 바꾸라는 뜻이 아니다. 초안 파일에 넣으라고 분명히 말했을 때만 final.md를 둔 채로 그 파일에 베껴 넣는다. 결과 파일은 코드가 만드는 final.md 하나다. 초안이 워드나 한글 파일이어도 워드·한글·PDF 사본이나 미리보기를 만들지 않고, 문서 편집 스킬을 함께 쓰지 않는다. 사용자가 만들어 달라고 말했을 때만 만든다"
 HERE = Path(__file__).resolve().parent
 NORM_FILE = HERE / "data" / "norm-ko-v1.json"
 REG_FILE = HERE.parent / "taxonomy" / "style-v2.json"
@@ -931,6 +932,54 @@ def fix_check(g: str, r: str, d: str) -> str:
     return ""
 
 
+_STOP = re.compile(r"[.?!]+(?=[\s”’\"')\]」』》〉]|$)")  # 문장 끝 부호(3.5 같은 소수점은 뺀다)
+_STOP_END = re.compile(r"[.?!]+$")
+_STOP_IN = re.compile(r"[.?!]+[”’\"')\]」』》〉]*\s+")
+_GOES_ON = re.compile(r"[ \t]+[“‘\"'(「『《〈]?[가-힣A-Za-z0-9]")  # 같은 문단에 다음 문장이 있다
+SEAM_WHY = "고칠 말을 이 자리에 넣으면 문장이 중간에서 끊깁니다. 앞뒤를 보며 직접 고쳐 주세요"
+
+
+def _links(rep: str) -> bool:
+    """고칠 말이 뒤 문장으로 이어지는 꼴로 끝나는가: "…다. 하지만", "…지만", 쉼표로 끝난 "…했으니,"."""
+    inner = list(_STOP_IN.finditer(rep))
+    return bool(inner) and rep[inner[-1].end():].strip(" ,") in CONJ_SET or rep.rstrip().endswith(("지만", ","))
+
+
+def seam(t: str, s: int, e: int, rep: str) -> tuple[int, str, str]:
+    """글 t의 [s:e] 자리에 고칠 말을 넣었을 때 문장 부호가 이어지는지 본다. 반환: (끝 자리, 고칠 말, 못 고치는 까닭).
+    구절이 마침표 앞에서 끝나는데 고칠 말이 "…편하다. 하지만"이면 "하지만."이 된다(12-30, 공개판 1.10.0 확인). 이때는 마침표까지 한 자리로 본다.
+    마침표가 구절 안에 있든 바로 뒤에 있든 같은 기준을 쓴다."""
+    old = t[s:e]
+    tail = _STOP_END.search(old)
+    core = s + tail.start() if tail else e  # 끝 부호를 뺀 구절의 끝
+    stop, mine = _STOP.match(t, core), _STOP_END.search(rep)
+    if not stop:
+        lost = tail and not mine  # "3."처럼 수 가운데를 자른 구절
+        return e, rep, SEAM_WHY if lost or mine and not tail and t[e:e + 1].isalnum() else ""
+    end, mark = stop.end(), stop.group()
+    closed = lambda x: ending_class(x + mark)[0] != "other"  # noqa: E731
+    if not rep.strip():  # 지우라는 말. 문장을 통째로 지울 때만 끝 부호까지 함께 지운다
+        head = t[:s].rstrip(" \t”’\"')]」』》〉")
+        if head and head[-1] not in ".?!\n":  # 문장 뒷부분만 지운다. 남는 말이 문장으로 끝나야 한다
+            return e, mark if tail else rep, "" if closed(t[:s].rstrip()) and not t[s - 1].isspace() else SEAM_WHY
+        return end + (t[end:end + 1] == " " and (s == 0 or t[s - 1].isspace())), rep, ""  # 빈칸이 둘 남지 않게
+    if core > s and t[core - 1].isascii() and t[core - 1].isalpha() and not rep[-1:].isascii():  # U.S. 같은 약어의 점
+        return e, rep, SEAM_WHY
+    if mine:  # 고칠 말에 제 끝 부호가 있다. 구절 밖의 부호와 겹치지 않게 한다
+        return (e, rep, "") if tail else (e, rep[:mine.start()], "") if mine.group() == mark else (end, rep, "")
+    if _links(rep):  # 뒤에 문장이 있으면 마침표를 빼고 잇는다
+        return (end, rep, "") if _GOES_ON.match(t, end) else (e, rep, SEAM_WHY)
+    if closed(t[s:core]) and not closed(rep):
+        return e, rep, SEAM_WHY
+    return e, rep + mark if tail else rep, ""
+
+
+def _double(t: str, a: dict, b: dict) -> bool:
+    """a가 "…하지만"으로 끝나고 바로 뒤의 b가 접속부사로 시작한다. 둘 다 고치면 "하지만 하지만"이 된다."""
+    x, y = a["span"][1], b["span"][0]
+    return y >= x and not t[x:y].strip() and _links(a["바꿀 말"]) and (b["바꿀 말"].split() or [""])[0].rstrip(",") in CONJ_SET
+
+
 def review_items(styled: str, found: list[dict], draft: str = "") -> list[dict]:
     """찾은 곳 → 확인 목록. 중대한 곳을 먼저 둔다(같은 무리 안에서는 찾은 순서).
     자동으로 고칠 수 있는 곳은 번호(1, 2, …), 없는 곳은 '확인-1' 같은 이름을 붙인다.
@@ -949,18 +998,22 @@ def review_items(styled: str, found: list[dict], draft: str = "") -> list[dict]:
               "초안 확인": bool(d) and bool(dns) and NS(d) in dns,
               "문체": "판단 안 함" if why is None else why or "통과", "문체 표시": FIX_NOTE[why]}
         s = -1 if _has_break(ph) or _has_break(rep) else _unique(styled, ph)
-        if s >= 0:
+        e, new, cut = seam(styled, s, s + len(ph), rep) if s >= 0 else (0, rep, "")
+        if s >= 0 and not cut and styled[s:e] == new:  # 부호를 맞추고 나니 바뀌는 것이 없다
+            continue
+        if s >= 0 and not cut:
             n_ok += 1
-            it |= {"ok": True, "no": n_ok, "label": str(n_ok), "span": [s, s + len(ph)],
-                   "앞": _disp(styled[max(0, s - CONTEXT):s]), "뒤": _disp(styled[s + len(ph):s + len(ph) + CONTEXT])}
+            it |= {"구절": styled[s:e], "바꿀 말": new, "ok": True, "no": n_ok, "label": str(n_ok), "span": [s, e],
+                   "앞": _disp(styled[max(0, s - CONTEXT):s]), "뒤": _disp(styled[e:e + CONTEXT])}
         else:
             n_no += 1
             it |= {"ok": False, "no": None, "label": f"확인-{n_no}",
-                   "why": "글에서 이 구절을 한 자리로 찾을 수 없습니다" if not _has_break(ph) else "구절에 줄바꿈이 있습니다"}
+                   "why": cut or ("글에서 이 구절을 한 자리로 찾을 수 없습니다" if not _has_break(ph) else "구절에 줄바꿈이 있습니다")}
         out.append(it)
     oks = [it for it in out if it["ok"]]
     for a in oks:
-        a["겹침"] = [b["no"] for b in oks if b is not a and a["span"][0] < b["span"][1] and b["span"][0] < a["span"][1]]
+        a["겹침"] = [b["no"] for b in oks if b is not a and (a["span"][0] < b["span"][1] and b["span"][0] < a["span"][1]
+                                                           or _double(styled, a, b) or _double(styled, b, a))]
     return out
 
 
@@ -977,7 +1030,7 @@ def apply_review(styled: str, items: list[dict], picks: list[int]) -> tuple[str,
         if styled[s:e] != it["구절"]:
             fail.append({"no": k, "why": "자리가 맞지 않음"})
             continue
-        if any(s < y and x < e for x, y in spans):
+        if any(s < y and x < e for x, y in spans) or set(it.get("겹침") or []) & set(done):
             fail.append({"no": k, "why": "앞 번호와 같은 자리"})
             continue
         spans.append((s, e))
@@ -1035,7 +1088,8 @@ def review_md(items: list[dict], failed_find: bool, splits: list[dict] | None = 
     if ok:
         L += ["문체만 고친 글을 그대로 두고, 승인한 번호의 자리만 코드가 바꿉니다. 중대한 곳을 먼저 보여 줍니다.",
               "‘초안 말로 돌아감’은 고치면 AI 초안의 말투가 다시 들어와 문체가 줄 수 있다는 뜻입니다. 이런 곳은 직접 자기 말로 고쳐도 됩니다.",
-              "기계 점검이라 틀리게 짚었거나 놓친 곳이 있을 수 있습니다.", ""]
+              "기계 점검이라 틀리게 짚었거나 놓친 곳이 있을 수 있습니다.",
+              "고친 글은 새 파일(final.md)로 나옵니다. 초안 파일은 바꾸지 않습니다.", ""]
         for it in ok:
             L += _item_md(it)
             L.append(f"  문맥: …{it['앞']}【{_disp(it['구절'])}】{it['뒤']}…")

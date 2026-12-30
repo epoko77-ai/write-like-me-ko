@@ -487,6 +487,59 @@ class TestReviewLogic(unittest.TestCase):
         items = V.review_items("가나다라마바사.\n", self.found(("가나", "가\r나", ""), ("다라", "다\u2028라", ""), ("마바", "마 바", "")))
         self.assertEqual([it["ok"] for it in items], [False, False, True])
 
+    def test_seam(self):
+        """고칠 말을 넣은 자리에서 문장이 끊기지 않는다(12-30, 공개판 확인에서 "하지만."이 나옴)."""
+        t = "새것을 사는 일은 빠르고 편하다. 고쳐 쓰는 일은 느리다.\n\n값은 3.5배다.\n"
+        def fix(*row):
+            it = V.review_items(t, self.found(row + ("관계",)))[0]
+            return V.apply_review(t, [it], [1])[0].split("\n")[0] if it["ok"] else it["why"]
+        want = "새것을 사는 일은 빠르고 편하다. 하지만 고쳐 쓰는 일은 느리다."
+        self.assertEqual(fix("빠르고 편하다", "빠르고 편하다. 하지만"), want)
+        self.assertEqual(fix("빠르고 편하다.", "빠르고 편하다. 하지만"), want)
+        self.assertEqual(fix("빠르고 편하다", "빠르고 편하지만"), "새것을 사는 일은 빠르고 편하지만 고쳐 쓰는 일은 느리다.")
+        self.assertEqual(fix("빠르고 편하다", "빠르고 쉽다."), "새것을 사는 일은 빠르고 쉽다. 고쳐 쓰는 일은 느리다.")
+        self.assertEqual(fix("빠르고 편하다.", "빠르고 쉽다"), "새것을 사는 일은 빠르고 쉽다. 고쳐 쓰는 일은 느리다.")
+        self.assertEqual(fix("편하다", "편할까?"), "새것을 사는 일은 빠르고 편할까? 고쳐 쓰는 일은 느리다.")
+        self.assertEqual(fix("빠르고", "값싸고"), "새것을 사는 일은 값싸고 편하다. 고쳐 쓰는 일은 느리다.")
+        for bad in (("빠르고 편하다", "빠르고 편하려면"), ("느리다", "느리다. 하지만"), ("느리다", "느리지만"), ("새것", "새것이다.")):
+            self.assertEqual(fix(*bad), V.SEAM_WHY, bad)
+        self.assertEqual(V.seam(t, t.index("3"), t.index("3") + 1, "4"), (t.index("3") + 1, "4", ""))  # 소수점은 문장 끝이 아니다
+        self.assertEqual(fix("빠르고 편하다.", "빠르고 편하려면"), V.SEAM_WHY)  # 마침표가 구절 안에 있어도 기준은 같다
+        self.assertEqual(fix("3.", "4"), V.SEAM_WHY)
+
+    def test_seam_marks(self):
+        def fix(t, a, b):
+            it = V.review_items(t, self.found((a, b, "관계")))
+            return None if not it else V.apply_review(t, it, [1])[0] if it[0]["ok"] else it[0]["why"]
+        self.assertEqual(fix("정말 가야 한다?\n", "가야 한다", "가야 할까"), "정말 가야 할까?\n")
+        self.assertEqual(fix("그는 「이제 끝났다.」라고 말했다.\n", "끝났다", "끝났을까?"), "그는 「이제 끝났을까?」라고 말했다.\n")
+        self.assertEqual(fix("미국 법인을 U.S. 지사로 등록했다.\n", "U.S", "미국"), V.SEAM_WHY)
+        self.assertEqual(fix("사용법은 쉽다.  익숙해지려면 시간이 든다.\n", "쉽다", "쉽지만"), "사용법은 쉽지만  익숙해지려면 시간이 든다.\n")
+        self.assertEqual(fix("사용법은 쉽다. 🙂\n", "쉽다", "쉽지만"), V.SEAM_WHY)
+        for a in ("값도 싸다", "값도 싸다."):  # 문장을 통째로 지우는 것은 막지 않는다
+            self.assertEqual(fix("편하다. 값도 싸다. 좋다.\n", a, ""), "편하다. 좋다.\n")
+        self.assertEqual(fix("편하다. 좋다.\n", "편하다", ""), "좋다.\n")
+        self.assertEqual(fix("편하고 값도 싸다. 좋다.\n", "값도 싸다", ""), V.SEAM_WHY)
+        for a in ("(easy)", "(easy)."):  # 문장 끝의 괄호만 지운다
+            self.assertEqual(fix("편하다(easy). 좋다.\n", a, ""), "편하다. 좋다.\n")
+        for a in ("비가 왔다", "비가 왔다."):  # 쉼표로 끝나면 뒤 문장과 잇자는 말이다
+            self.assertEqual(fix("비가 왔다. 길이 젖었다.\n", a, "비가 왔으니,"), "비가 왔으니, 길이 젖었다.\n")
+        self.assertEqual(fix("아주 편하다.\n", "아주 ", ""), "편하다.\n")
+        self.assertIsNone(fix("이 방법은 편하다.\n", "편하다", "편하다."))  # 바뀌는 것이 없으면 번호를 주지 않는다
+
+    def test_seam_together(self):
+        """따로는 멀쩡하지만 함께 고르면 "하지만 하지만"이 되는 두 번호는 앞 번호만 고친다."""
+        t = "빠르고 편하다. 고쳐 쓰는 일은 느리다.\n"
+        items = V.review_items(t, self.found(("빠르고 편하다", "빠르고 편하다. 하지만", ""), ("고쳐 쓰는", "하지만 수리하는", "")))
+        self.assertEqual([it["겹침"] for it in items], [[2], [1]])
+        self.assertEqual(V.apply_review(t, items, [1, 2])[:2], ("빠르고 편하다. 하지만 고쳐 쓰는 일은 느리다.\n", [1]))
+        self.assertEqual(V.apply_review(t, items, [2])[0], "빠르고 편하다. 하지만 수리하는 일은 느리다.\n")
+
+    def test_never_writes_draft(self):
+        """초안 파일을 덮어쓰지 말라는 말이 승인 앞뒤와 목록에 나온다(12-30, Codex가 승인 뒤 초안을 덮어씀)."""
+        self.assertIn("초안과 예시 글 파일에는 아무것도 쓰지 않는다", V.RULE)
+        self.assertIn("초안 파일은 바꾸지 않습니다", V.review_md(V.review_items("가나다라.\n", self.found(("가나", "가 나", ""))), False))
+
     def test_find_output_strict(self):
         self.assertIsNotNone(V._find_output('{"고칠 곳": []}')[0])
         self.assertEqual(V._find_output('```json\n{"고칠 곳": []}\n```')[0], [])
