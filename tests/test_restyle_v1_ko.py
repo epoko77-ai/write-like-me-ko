@@ -197,6 +197,52 @@ class TestReport(unittest.TestCase):
         self.assertIsNone(V.para_apply(job, {"없앨 경계": [2]}))
         self.assertIsNotNone(V.para_apply(job, {"없앨 경계": [3]}))
 
+    def test_split_never_makes_a_struct_line(self):
+        # "[그림 3]은 …"으로 시작하는 문장을 문단 첫머리로 떼면 그림 제목 줄로 읽힌다
+        t = "생산비는 꾸준히 올랐다. [그림 3]은 그 추이를 보여 준다. 수익성은 낮아졌다. 대책이 필요하다.\n"
+        L = V.report_layout(t)
+        self.assertEqual(L["kinds"], ["p"])
+        prose = V.report_prose(L)
+        s = SK.paragraphs(prose)[0]
+        self.assertIsNone(V.report_regroup(L, prose, SK.join([s[:1], s[1:]])))
+        self.assertIsNotNone(V.report_regroup(L, prose, SK.join([s[:2], s[2:]])))
+
+    def test_pull_para(self):
+        e = {"value": 5.0, "band": [4.0, 6.0], "status": "안"}
+        p = V.pull_para(e, 3.0, 0.5, 0.1)
+        self.assertEqual(p["target"], 4.0)
+        self.assertAlmostEqual(p["band"][0], 3.6)
+        self.assertAlmostEqual(p["band"][1], 4.4)
+        self.assertEqual(e["band"], [4.0, 6.0])  # 받은 값은 바꾸지 않는다
+        self.assertEqual(V.pull_para({"status": "모름"}, 3.0), {"status": "모름"})
+
+    def test_named_norm(self):
+        """새 문단 목표와 기준값은 --genre 보고서로 지정했을 때만 쓴다. 자동으로 보고서가 된 글과 논문은 지금 방식 그대로다(1-28)."""
+        self.assertIsNone(V.named_norm(None))
+        self.assertIsNone(V.named_norm("논문"))
+        N = V.named_norm("보고서")
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            (d / "draft.md").write_text(report_example(7), encoding="utf-8")
+            ps = []
+            for k in range(3):
+                ps.append(d / f"e{k}.md")
+                ps[-1].write_text(report_example(k), encoding="utf-8")
+            S = {}
+            for name, g in (("지정", "보고서"), ("자동", None), ("논문", "논문")):
+                run, _ = V.start(d / "draft.md", ps, d / name, g)
+                S[name] = json.loads((run / "state.json").read_text(encoding="utf-8"))
+        self.assertEqual(S["자동"]["genre"], "보고서")
+        pex = [V.prose_of(p) for p in map(report_example, range(3))]
+        plain = lambda e: json.loads(json.dumps(e, ensure_ascii=False))  # noqa: E731
+        old = V.entries(pex, V.load_norms()["보고서"])
+        for name in ("자동", "논문"):
+            self.assertEqual(plain(old), S[name]["entries"])
+        want = V.entries(pex, N)
+        want["S3-02"] = V.pull_para(want["S3-02"], 3.344, 0.5, 0.15)
+        self.assertEqual(plain(want), S["지정"]["entries"])
+        self.assertAlmostEqual(S["지정"]["entries"]["S3-02"]["target"], (want["S3-02"]["value"] + 3.344) / 2, places=3)
+
     def test_pick(self):
         norms = V.load_norms()
         exs = [report_example(k) for k in range(3)]
@@ -246,10 +292,11 @@ class TestReportFlow(unittest.TestCase):
         self.tmp.cleanup()
 
     def test_report_flow(self):
-        out = _run(["start", "--draft", str(self.d / "draft.md"), "--examples", *self.exs, "--dir", str(self.d / "run")])
+        out = _run(["start", "--draft", str(self.d / "draft.md"), "--examples", *self.exs, "--dir", str(self.d / "run"), "--genre", "보고서"])
         run = Path(_field(out, "RUN"))
         S = json.loads((run / "state.json").read_text(encoding="utf-8"))
         self.assertEqual((S["genre"], S["genre_auto"]), ("보고서", "보고서"))
+        self.assertIsNotNone(S["entries"]["S3-02"].get("target"))
         self.assertIn(V.REPORT_KEEP.strip(), Path(_field(out, "PROMPT")).read_text(encoding="utf-8"))
         out = _run_answer(out, run, REPORT_DRAFT)
         b = (run / "b.md").read_text(encoding="utf-8")
@@ -280,6 +327,21 @@ class TestReportFlow(unittest.TestCase):
         self.assertGreater(len(SK.paragraphs(V.prose_of(styled))), len(SK.paragraphs(V.prose_of(b))))
         self.assertEqual(S["log"]["struct"], {"lines": 5, "kept_b_to_styled": True, "draft_to_b_same": True})
         self.assertIn("보고서 모드: 개조식·제목 줄 5줄", (run / "report.md").read_text(encoding="utf-8"))
+        self.assertIn("반씩 섞은 목표", (run / "report.md").read_text(encoding="utf-8"))
+
+    def test_genre_asked(self):
+        """장르를 빠뜨리면 시작하지 않고 고르게 한다. 폴더도 만들지 않는다."""
+        out = _run(["start", "--draft", str(self.d / "draft.md"), "--examples", *self.exs, "--dir", str(self.d / "run")])
+        self.assertTrue(out.startswith("GENRE "))
+        self.assertNotIn("RUN ", out)
+        self.assertFalse((self.d / "run").exists())
+        ask = lambda t: bool(V.REPORT_LINE.search(t))  # noqa: E731
+        for t in ("○ 거점 수: 31곳", "# 제3장 평가", "제2절 효과", "## 2.1 현황", "본문이다.\n□ 과제"):
+            self.assertTrue(ask(t), t)
+        for t in ("# 봄날의 산책", "- 우유\n- 달걀", "3.1절 아침에 태극기를 달았다.", "1. 첫째 날", "제2의 고향이다.", "값은 3.5 정도다."):
+            self.assertFalse(ask(t), t)
+        for g in ("칼럼", "논문"):  # 고르면 그대로 시작한다
+            self.assertIn("RUN ", _run(["start", "--draft", str(self.d / "draft.md"), "--examples", *self.exs, "--dir", str(self.d / g), "--genre", g]))
 
     def test_merge_never_crosses(self):
         L = V.report_layout(REPORT_DRAFT)

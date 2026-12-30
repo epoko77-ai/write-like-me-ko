@@ -34,7 +34,7 @@ from .measure_ko import CONJ_SET, ending_class, split_sentences
 from .restyle_ko import (MIN_DRAFT_CHARS, MIN_HANGUL, InputError, _check_text, _load_json, _n, _sha, examples_block, hangul_ratio,
                          load_text, mask_contacts, strip_fence)
 
-VERSION = "wlm-restyle-ko 1.9.0"
+VERSION = "wlm-restyle-ko 1.10.0"
 # 시작할 때 사용자에게 그대로 전할 안내. 지침에만 두면 호스트가 빼먹거나 줄여 말해서 코드가 내보낸다(12-26 호스트 확인)
 NOTICE = ("내용은 두고 문체만 바꿉니다. 그래도 뜻이 달라질 수 있어, 마지막에 확인할 곳을 목록으로 보여 드립니다.",
           "초안과 예시 글은 지금 쓰는 AI 모델 회사로 전송됩니다. 예시 글의 이메일과 전화번호는 가리지만 모두 잡지는 못합니다.",
@@ -155,6 +155,12 @@ def build_norm(texts: list[str]) -> dict:
 
 def load_norms() -> dict:
     return json.loads(NORM_FILE.read_text(encoding="utf-8"))["genres"]
+
+
+def named_norm(genre: str | None) -> dict | None:
+    """--genre로 지정했을 때만 쓰는 기준값(지금은 보고서뿐, 1-28 확인). 자동으로 고른 장르에는 쓰지 않는다:
+    문장이 긴 신문 필자가 자동 고르기에서 보고서로 잡히기도 하는데, 신문 글에서는 이 목표를 시험하지 않았다."""
+    return json.loads(NORM_FILE.read_text(encoding="utf-8")).get("named", {}).get(genre) if genre else None
 
 
 def registry() -> dict:
@@ -307,7 +313,9 @@ def report_regroup(L: dict, old_prose: str, new_prose: str) -> str | None:
     for i in range(1, len(old)):  # 이어 붙은 문단: 경계 안쪽만 허용
         if not groups[i] and (i not in report_bounds(L)):
             return None
-    return report_put(L, groups)
+    out = report_put(L, groups)
+    kept = [u.strip() for u, k in zip(L["units"], L["kinds"]) if k == "k"]
+    return out if out is None or struct_lines(out) == kept else None  # "[그림 3]은 …"으로 시작하는 문장을 떼면 그림 제목 줄로 읽힌다
 
 
 def struct_lines(t: str) -> list[str]:
@@ -421,6 +429,16 @@ def narrow(e: dict, tol: float | None = None) -> dict:
     if not e or e.get("status") == "모름" or not e.get("value"):
         return e
     return dict(e, band=[e["value"] * (1 - tol), e["value"] * (1 + tol)])
+
+
+def pull_para(e: dict, genre_mean: float, w: float = 0.5, tol: float | None = None) -> dict:
+    """문단 길이 목표를 그 사람 예시 평균과 장르 일반값 사이로 당긴다(수축). 예시 3편의 평균은 흔들려서, 섞은 값이 그 사람의 다음 글에 더 가깝다.
+    범위는 목표 ± tol(기본 MEAN_TOL). 모르는 항목은 그대로."""
+    tol = MEAN_TOL if tol is None else tol
+    if not e or e.get("status") == "모름" or not e.get("value"):
+        return e
+    tg = w * e["value"] + (1 - w) * genre_mean
+    return dict(e, target=round(tg, 3), band=[tg * (1 - tol), tg * (1 + tol)])
 
 
 def extra_targets(examples: list[str]) -> dict:
@@ -1108,7 +1126,20 @@ def _made(run: Path, S: dict, name: str, text: str) -> None:
     S.setdefault("made_sha", {})[name] = _sha(text)
 
 
-def start(draft: Path, examples: list[Path], run: Path | None = None, genre: str | None = None, host_model: str | None = None) -> tuple[Path, list[str]]:
+class GenreNeeded(Exception):
+    """장르를 사람이나 호스트가 정해야 한다. 아직 아무것도 만들지 않았다."""
+
+
+# 보고서에서 흔한 줄: ○ 같은 개조식 기호, 제2장·제3절, 2.1 같은 번호. 고르는 데 쓰지 않고, 장르를 물을지 정할 때만 쓴다
+REPORT_LINE = re.compile(r"^\s*(?:#+\s*)?(?:[○◦□■▣❍◆▶]|제\s*\d+\s*[장절]|\d+\.\d+(?:\.\d+)*\.?\s)", re.M)
+GENRE_ASK = ("아직 시작하지 않았다. 초안을 보고 장르를 골라, 같은 명령 끝에 하나를 붙여 다시 실행한다(사용자에게 묻지 않아도 된다). "
+             "연구·정책 보고서면 --genre 보고서, 학술 논문이면 --genre 논문, 칼럼·기고면 --genre 칼럼, 체험이나 일상 글이면 --genre 생활글, ~습니다로 쓴 글이면 --genre 존대체")
+
+
+def start(draft: Path, examples: list[Path], run: Path | None = None, genre: str | None = None, host_model: str | None = None,
+          ask_genre: bool = False) -> tuple[Path, list[str]]:
+    """ask_genre: 장르를 받지 않았고 보고서일지 모르면 시작하지 않고 GenreNeeded를 낸다(명령줄에서 쓴다).
+    보고서와 논문에서 확인한 목표는 --genre를 붙여야 쓰는데, 안내문만으로는 호스트가 빠뜨렸다(12-30, Claude Code)."""
     if not MIN_EXAMPLES <= len(examples) <= MAX_EXAMPLES:
         raise InputError(f"예시 글은 {MIN_EXAMPLES}~{MAX_EXAMPLES}편이어야 합니다(받은 수: {len(examples)}). "
                          f"5편이 넘으면 초안과 가장 비슷한 장르의 글 5편을 골라 주세요.")
@@ -1129,11 +1160,17 @@ def start(draft: Path, examples: list[Path], run: Path | None = None, genre: str
     norms = {k: v for k, v in load_norms().items() if k in GENRES}
     ex_x = [xall(t) for t in exs]
     auto, dist = pick_genre(ex_x, norms, exs)
+    if ask_genre and genre is None and (auto == "보고서" or REPORT_LINE.search(dr)):
+        raise GenreNeeded(GENRE_ASK)
     g = genre or auto
-    nm = norms[NORM_OF.get(g, g)]
+    named = named_norm(genre)
+    nm = named or norms[NORM_OF.get(g, g)]
     if g in REPORT_GENRES:  # 줄글만 잰다(개조식은 기관 서식이라 사람이 갈리지 않는다, 보고서 범위 재기 2026-12-16)
         pex = [p for p in map(prose_of, exs) if p.strip()]
         ent = entries(pex or exs, nm)
+        if named and named.get("para"):  # 문단 목표를 예시 평균과 보고서 일반값 사이로(1-28)
+            p = named["para"]
+            ent["S3-02"] = pull_para(ent["S3-02"], p["mean"], p["w"], p["tol"])
     else:
         ent = entries(exs, nm)
     if run is None:
@@ -1303,7 +1340,7 @@ def _accept(run: Path, S: dict, out: str) -> str:
         if ok and _is_report(S):
             full = report_regroup(report_layout(w1), base, r)
             if full is None:
-                ok, why = False, "개조식·제목 줄을 건너 잇게 됨"
+                ok, why = False, "개조식·제목 줄을 건너 잇거나, 나눈 문장이 그런 줄로 읽히게 됨"
         S["log"]["para"] = {"kind": j["kind"], "n": j["n"], "ok": ok, "tries": S["try"]} | ({} if ok else {"why": why})
         _to_find(run, S, full if ok else w1)
         return ""
@@ -1467,7 +1504,7 @@ def _write_report(run: Path, S: dict) -> dict:
     files = {k: run / f for k, f in (("b", "b.md"), ("styled", "styled.md"), ("final", "final.md"))}
     T = {k: p.read_text(encoding="utf-8") for k, p in files.items() if p.exists() and (k != "final" or S["stage"] == "done")}
     rep = {"version": VERSION, "genre": S["genre"], "genre_auto": S["genre_auto"], "stage": S["stage"], "warnings": S["warnings"],
-           "entries": {iid: {k: e.get(k) for k in ("status", "value", "band", "n")} for iid, e in S["entries"].items()},
+           "entries": {iid: {k: e.get(k) for k in ("status", "value", "band", "n", "target") if k != "target" or k in e} for iid, e in S["entries"].items()},
            "tasks": [t[:3] for t in S.get("tasks", [])], "log": S["log"], "approved": S.get("approved")}
     M = {k: ((prose_of(t) or t) if _is_report(S) else t) for k, t in T.items()}
     rep["measure"] = {k: _measure(S["entries"], t) for k, t in M.items()}
@@ -1515,6 +1552,9 @@ def report_md(rep: dict) -> str:
         band = "재지 못함" if e.get("status") == "모름" else f"{max(0.0, e['band'][0]):.2f}~{e['band'][1]:.2f}"  # 비율 값은 0 아래가 없다
         cells = [f"{m[k][iid]['value']} ({_where(m[k][iid]['value'], e.get('band'), m[k][iid]['check'])})" if m[k][iid]["value"] is not None else "—" for k in cols]
         L.append(f"| {NAMES[iid]} | {band} | " + " | ".join(cells) + " |")
+    ep = rep["entries"]["S3-02"]
+    if ep.get("target"):
+        L += ["", f"문단 길이의 범위는 그 사람 글의 평균과 연구 보고서의 일반값을 반씩 섞은 목표({ep['target']:.2f}문장)의 앞뒤 {round((ep['band'][1] / ep['target'] - 1) * 100)}%입니다."]
     L += ["", "## 한 일", ""]
     ed = rep["log"].get("edit")
     sl, sv = rep["entries"]["S2-03"], (m.get("styled") or {}).get("S2-03", {}).get("value")
@@ -1621,7 +1661,7 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
     try:
         if args.cmd == "start":
-            run, warn = start(args.draft, args.examples, args.dir, args.genre, args.host_model)
+            run, warn = start(args.draft, args.examples, args.dir, args.genre, args.host_model, ask_genre=True)
             print("FIRST 다른 일을 하기 전에, 아래 NOTICE 네 줄을 사용자에게 보내는 말 하나에 그대로 적는다")
             for n in NOTICE:
                 print(f"NOTICE {n}")
@@ -1647,6 +1687,9 @@ def main(argv: list[str] | None = None) -> int:
             _print({"kind": "done", "told": True} | r)
         elif args.cmd == "status":
             print(json.dumps(status(args.run), ensure_ascii=False, indent=1))
+    except GenreNeeded as e:
+        print(f"GENRE {e}")
+        return 0
     except InputError as e:
         print(f"ERROR {e}")
         return 1
