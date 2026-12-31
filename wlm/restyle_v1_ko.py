@@ -30,11 +30,12 @@ from . import style_vars2_ko as N2
 from . import style_vars_ko as V
 from . import surface_ko as SK
 from .cond_ko import lost_conditions, n_unasserted
+from .source_ko import added_claims
 from .measure_ko import CONJ_SET, ending_class, split_sentences
 from .restyle_ko import (MIN_DRAFT_CHARS, MIN_HANGUL, InputError, _check_text, _load_json, _n, _sha, examples_block, hangul_ratio,
                          load_text, mask_contacts, strip_fence)
 
-VERSION = "wlm-restyle-ko 1.10.1"
+VERSION = "wlm-restyle-ko 1.11.1"
 # 시작할 때 사용자에게 그대로 전할 안내. 지침에만 두면 호스트가 빼먹거나 줄여 말해서 코드가 내보낸다(12-26 호스트 확인)
 NOTICE = ("내용은 두고 문체만 바꿉니다. 그래도 뜻이 달라질 수 있어, 마지막에 확인할 곳을 목록으로 보여 드립니다.",
           "초안과 예시 글은 지금 쓰는 AI 모델 회사로 전송됩니다. 예시 글의 이메일과 전화번호는 가리지만 모두 잡지는 못합니다.",
@@ -43,6 +44,8 @@ NOTICE = ("내용은 두고 문체만 바꿉니다. 그래도 뜻이 달라질 �
 # 끝에서 한 번 더 내보낸다. 시작 안내를 건너뛰거나(Claude Code) 시키지 않은 워드 파일을 만드는(Codex) 일이 되풀이됐다(12-26, 1.9.0 확인)
 SAY = ("초안과 예시 글은 지금 쓰는 AI 모델 회사로 전송됐습니다. 원문 사본은 _wlm/ 폴더에 남아 있으니 필요 없으면 지우세요.",
        "뜻이 달라진 곳은 AI가 짚은 것이라 틀리거나 놓친 곳이 있을 수 있습니다. 중요한 글이면 초안과 한 번 견줘 보세요.")
+# 보고서로 고친 글에만 한 줄 더. 지침에만 두니 세 도구 가운데 Antigravity만 말했다(12-31, 1.11.0 확인)
+SAY_GENRE = {"보고서": "연구·정책 보고서는 시험에서 효과가 작았습니다(네 번 재서 두 번만 기준을 넘음). 초안에 없던 ‘조사되었다’ 같은 말이 붙지 않았는지도 봐 주세요."}
 # 승인 답을 받은 Codex가 최종본을 사용자의 초안 파일에 덮어썼다(12-30, 공개판 1.10.0 확인). 지침 본문에만 있던 말을 단계마다 내보낸다
 RULE = "사용자의 초안과 예시 글 파일에는 아무것도 쓰지 않는다. 고쳐 달라는 말은 초안 파일을 바꾸라는 뜻이 아니다. 초안 파일에 넣으라고 분명히 말했을 때만 final.md를 둔 채로 그 파일에 베껴 넣는다. 결과 파일은 코드가 만드는 final.md 하나다. 초안이 워드나 한글 파일이어도 워드·한글·PDF 사본이나 미리보기를 만들지 않고, 문서 편집 스킬을 함께 쓰지 않는다. 사용자가 만들어 달라고 말했을 때만 만든다"
 HERE = Path(__file__).resolve().parent
@@ -1068,6 +1071,12 @@ def cond_items(draft: str, styled: str, items: list[dict]) -> list[dict]:
     return [c for c in lost_conditions(draft, styled) if not any(p in NS(c["고친 글"]) or NS(c["고친 글"]) in p for p in told)]
 
 
+def claim_items(draft: str, styled: str, items: list[dict]) -> list[dict]:
+    """초안에 없던 조사·통계 말("~로 조사되었다")이 붙은 듯한 곳. 내용 확인이 그 말을 이미 짚었으면 뺀다."""
+    told = [NS(it["구절"]) for it in items]
+    return [c for c in added_claims(draft, styled) if not any(NS(c["말"]) in p and p in NS(c["고친 글"]) for p in told)]
+
+
 def _around(s: str, w: str) -> str:
     """문장 s에서 말 w의 앞뒤만 남긴다."""
     i = s.find(w)
@@ -1077,7 +1086,8 @@ def _around(s: str, w: str) -> str:
     return ("…" if a else "") + _disp(s[a:b]) + ("…" if b < len(s) else "")
 
 
-def review_md(items: list[dict], failed_find: bool, splits: list[dict] | None = None, conds: list[dict] | None = None) -> str:
+def review_md(items: list[dict], failed_find: bool, splits: list[dict] | None = None, conds: list[dict] | None = None,
+              claims: list[dict] | None = None) -> str:
     L = ["# 내용 확인 목록", "", "초안과 예시 글은 지금 쓰는 AI 모델 회사로 전송됐고, 원문 사본은 이 목록과 같은 폴더에 남아 있습니다.", ""]
     if failed_find:
         L += ["**내용 확인 실패:** 확인 단계의 출력을 받지 못했습니다. 목록이 비어 있어도, 내용이 바뀐 곳이 없다는 뜻이 아닙니다.", ""]
@@ -1105,6 +1115,13 @@ def review_md(items: list[dict], failed_find: bool, splits: list[dict] | None = 
               "초안에서는 조건(~하면)이던 말이 고친 글에서는 사실(~한다)처럼 끝난 자리입니다. 코드가 말꼴만 보고 찾았으니 뜻이 정말 달라졌는지 봐 주세요. 번호로 승인하는 목록이 아닙니다.", ""]
         for k, c in enumerate(conds, 1):
             L += [f"- [조건-{k}] 고친 글: “{_disp(c['고친 글'])}”", f"  초안: “{_around(c['초안'], c['말'])}”"]
+    if claims:
+        L += ["", "## 없던 조사·통계 말이 붙은 듯한 곳 (읽고 확인)", "",
+              "초안에는 없던 “조사되었다”, “나타났다” 같은 말이 고친 글에 붙은 자리입니다. 조사한 적이 없으면 조사한 것처럼 읽힐 수 있습니다. 번호로 승인하는 목록이 아닙니다.", ""]
+        for k, c in enumerate(claims, 1):
+            L.append(f"- [출처-{k}] 고친 글: “{_around(c['고친 글'], c['말'])}”")
+            if c["초안"]:
+                L.append(f"  초안: “{_disp(c['초안'])}”")
     if splits:
         L += ["", "## 문장을 나눈 곳 (읽고 확인)", "",
               "그 사람의 문장 길이에 맞추려고 긴 문장을 나눈 자리입니다. 앞뒤의 조건·순서·까닭이 초안과 같은지 봐 주세요. 번호로 승인하는 목록이 아닙니다.", ""]
@@ -1436,9 +1453,10 @@ def _finish_find(run: Path, S: dict, items: list[dict], failed: bool) -> None:
     splits = split_edits(S["log"])
     dr, _ = _inputs(run, S)
     conds = cond_items(dr, (run / "styled.md").read_text(encoding="utf-8"), items)
-    S["log"]["conds"] = len(conds)
-    _made(run, S, "review.json", json.dumps({"items": items, "failed_find": failed, "splits": splits, "conds": conds}, ensure_ascii=False, indent=1) + "\n")
-    _made(run, S, "review.md", review_md(items, failed, splits, conds))
+    claims = claim_items(dr, (run / "styled.md").read_text(encoding="utf-8"), items)
+    S["log"]["conds"], S["log"]["claims"] = len(conds), len(claims)
+    _made(run, S, "review.json", json.dumps({"items": items, "failed_find": failed, "splits": splits, "conds": conds, "claims": claims}, ensure_ascii=False, indent=1) + "\n")
+    _made(run, S, "review.md", review_md(items, failed, splits, conds, claims))
     S.pop("prompt_base", None)
     S.pop("note", None)
     if any(it["ok"] for it in items):
@@ -1473,7 +1491,8 @@ def _review_flags(run: Path) -> dict:
     if not p.exists():
         return {}
     R = _jread(p)
-    return {"manual": sum(1 for it in R["items"] if not it["ok"]), "failed_find": R["failed_find"], "splits": len(R.get("splits", [])), "conds": len(R.get("conds", []))}
+    return {"manual": sum(1 for it in R["items"] if not it["ok"]), "failed_find": R["failed_find"], "splits": len(R.get("splits", [])), "conds": len(R.get("conds", [])),
+            "claims": len(R.get("claims", []))}
 
 
 def next_action(run: Path) -> dict:
@@ -1490,12 +1509,12 @@ def next_action(run: Path) -> dict:
             if stage == "review":
                 if not (run / "report.md").exists():
                     _write_report(run, S)
-                return {"kind": "review", "run": run}
+                return {"kind": "review", "run": run, "genre": S["genre"]}
             if stage == "done":
                 fp = run / "final.md"
                 if not fp.exists() or _sha(fp.read_text(encoding="utf-8")) != S.get("final_sha") or not (run / "report.md").exists():
                     _finalize(run, S, S["approved"]["picked"])  # 끊긴 승인을 마지막 확정대로 되살린다
-                return {"kind": "done", "run": run} | _review_flags(run)
+                return {"kind": "done", "run": run, "genre": S["genre"]} | _review_flags(run)
             pp, op = _paths(run, stage, S["try"])
             if not op.exists() or not op.read_text(encoding="utf-8").strip():
                 return {"kind": "step", "stage": stage, "prompt": pp, "output": op, "note": S.get("note")}
@@ -1636,10 +1655,14 @@ def report_md(rep: dict) -> str:
         L.append(f"- 내용 확인: 짚은 곳 {find.get('n', 0)}곳. 승인하면 고칠 수 있는 곳 {find.get('ok', 0)}곳, 직접 확인할 곳 {find.get('manual', 0)}곳.")
     if rep["log"].get("conds"):  # 내용 확인이 실패했을 때도 알린다
         L.append(f"- 조건이 사라진 듯한 곳: {rep['log']['conds']}곳. 확인 목록의 [조건-n]을 읽어 보세요.")
+    if rep["log"].get("claims"):
+        L.append(f"- 없던 조사·통계 말이 붙은 듯한 곳: {rep['log']['claims']}곳. 확인 목록의 [출처-n]을 읽어 보세요.")
     ap = rep.get("approved")
     if ap is not None:
         L.append(f"- 승인해 고친 곳: {', '.join(f'[{k}]' for k in ap['applied']) or '없음'}"
                  + (". 고치지 않은 번호: " + ", ".join(f"[{f['no']}] {f['why']}" for f in ap["failed"]) if ap["failed"] else ""))
+    if rep["genre"] in SAY_GENRE:
+        L += ["", SAY_GENRE[rep["genre"]]]
     L += ["", "초안과 예시 글은 이 스킬을 돌린 AI 모델 회사로 전송됐습니다. 원문 사본과 중간 결과는 이 보고서와 같은 폴더에 있습니다. 필요 없으면 폴더째 지우세요."]
     return "\n".join(L) + "\n"
 
@@ -1652,9 +1675,10 @@ def status(run: Path) -> dict:
 
 # ───────────── 명령 ─────────────
 
-def _say() -> None:
-    print("FIRST 결과나 목록보다 먼저, 아래 SAY 두 줄을 사용자에게 보내는 말 맨 앞에 그대로 적는다")
-    for s in SAY:
+def _say(genre: str | None = None) -> None:
+    told = [*SAY, *([SAY_GENRE[genre]] if genre in SAY_GENRE else [])]
+    print(f"FIRST 결과나 목록보다 먼저, 아래 SAY {'세' if len(told) == 3 else '두'} 줄을 사용자에게 보내는 말 맨 앞에 그대로 적는다")
+    for s in told:
         print(f"SAY {s}")
 
 
@@ -1667,7 +1691,7 @@ def _print(a: dict) -> None:
         print(f"OUTPUT {a['output']}")
     elif a["kind"] == "review":
         run = a["run"]
-        _say()
+        _say(a.get("genre"))
         print(f"REVIEW {run / 'review.md'}")
         print(f"STYLED {run / 'styled.md'}")
         print(f"REPORT {run / 'report.md'}")
@@ -1676,7 +1700,7 @@ def _print(a: dict) -> None:
     elif a["kind"] == "done":
         run = a["run"]
         if not a.get("told"):  # 승인을 거쳐 왔으면 목록을 보여 줄 때 이미 말했다
-            _say()
+            _say(a.get("genre"))
         print(f"DONE {run / 'final.md'}")
         print(f"REPORT {run / 'report.md'}")
         print(f"RULE {RULE}")
@@ -1686,6 +1710,8 @@ def _print(a: dict) -> None:
             print(f"MANUAL {run / 'review.md'}")
         if a.get("conds"):
             print(f"CONDS {run / 'review.md'}")
+        if a.get("claims"):
+            print(f"CLAIMS {run / 'review.md'}")
         if a.get("splits"):
             print(f"SPLITS {run / 'review.md'}")
     elif a["kind"] == "error":

@@ -321,6 +321,8 @@ class TestReportFlow(unittest.TestCase):
         self.assertIn("para", seen)
         S = json.loads((run / "state.json").read_text(encoding="utf-8"))
         self.assertEqual(S["stage"], "done")
+        self.assertIn(f"SAY {V.SAY_GENRE['보고서']}", out)  # 효과가 작다는 말은 코드가 내보낸다
+        self.assertIn(V.SAY_GENRE["보고서"], (run / "report.md").read_text(encoding="utf-8"))
         self.assertTrue(S["log"]["para"]["ok"])
         styled = (run / "styled.md").read_text(encoding="utf-8")
         self.assertEqual(V.struct_lines(styled), V.struct_lines(REPORT_DRAFT))
@@ -660,6 +662,26 @@ class TestFailures(Base):
         self.assertIn("내용 확인 실패", (run / "review.md").read_text(encoding="utf-8"))
         self.assertEqual((run / "final.md").read_text(encoding="utf-8"), (run / "b.md").read_text(encoding="utf-8"))
 
+    def test_added_claim_shown(self):
+        """없던 "조사되었다"가 붙은 곳은 내용 확인이 짚지 않아도 목록과 CLAIMS 줄로 보여 준다."""
+        d = DRAFT.rstrip("\n") + " 강가 산책로에는 어르신이 많다.\n"
+        b = DRAFT.rstrip("\n") + " 강가 산책로에는 어르신이 많은 것으로 조사되었다.\n"
+        (self.d / "draft.md").write_text(d, encoding="utf-8")
+        run, out = self.start()
+        out = self.answer(out, b)
+        for _ in range(8):
+            if "STEP 4" in out:
+                break
+            out = self.answer(out, "{}")
+        out = self.answer(out, '{"고칠 곳": []}')
+        self.assertIn("CLAIMS ", out)
+        self.assertNotIn("CONDS ", out)
+        md = (run / "review.md").read_text(encoding="utf-8")
+        self.assertIn("[출처-1] 고친 글: “", md)
+        self.assertIn("초안: “강가 산책로에는 어르신이 많다.”", md)
+        self.assertIn("조사·통계 말이 붙은 듯한 곳: 1곳", (run / "report.md").read_text(encoding="utf-8"))
+        self.assertEqual((len(V.claim_items(d, b, [])), V.claim_items(d, b, [{"구절": "많은 것으로 조사되었다", "유형": "근거"}])), (1, []))
+
     def test_lost_condition_shown(self):
         """AI가 고쳐 쓰면서 조건을 단정으로 바꾼 곳은, 내용 확인이 짚지 않아도 목록과 CONDS 줄로 보여 준다."""
         d = DRAFT.rstrip("\n") + " 비가 사흘 넘게 오면 마을 사람들은 강가 산책로를 닫는다.\n"
@@ -678,6 +700,7 @@ class TestFailures(Base):
         self.assertIn("[조건-1] 고친 글: “비가 사흘 넘게 온다.”", md)
         self.assertIn("비가 사흘 넘게 오면 마을 사람들은", md)
         self.assertIn("조건이 사라진 듯한 곳: 1곳", (run / "report.md").read_text(encoding="utf-8"))
+        self.assertNotIn("CLAIMS ", out)
         # 내용 확인이 같은 자리를 이미 조건 문제로 짚었으면 두 번 보여 주지 않는다
         hit = [{"구절": "비가 사흘 넘게 온다", "유형": "조건"}]
         self.assertEqual((len(V.cond_items(d, b, [])), V.cond_items(d, b, hit)), (1, []))

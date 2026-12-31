@@ -78,6 +78,11 @@ class Conformance(unittest.TestCase):
             with self.subTest(it["초안"] + " ⇒ " + it["고친 글"]):
                 self.assertEqual([h["말"] for h in V.lost_conditions(it["초안"], it["고친 글"])], it["기대"])
 
+    def test_added_claim(self):
+        for it in C["added_claim"]:
+            with self.subTest(it["초안"] + " ⇒ " + it["고친 글"]):
+                self.assertEqual(len(V.added_claims(it["초안"], it["고친 글"])), it["기대"])
+
     def test_style_label(self):
         for it in C["style_label"]:
             with self.subTest(it):
@@ -104,6 +109,12 @@ class Runs(unittest.TestCase):
         self.assertLess(out.rindex("SAY "), out.index("REVIEW "))
         self.assertIn("RULE ", out)
         self.assertNotIn("SAY ", shown({"kind": "done", "run": Path("r"), "told": True}))
+        say = lambda k, g: re.findall(r"^SAY (.+)$", shown({"kind": k, "run": Path("r"), "genre": g}), re.M)  # noqa: E731
+        for k in ("review", "done"):  # 보고서에만 효과가 작다는 줄이 붙는다
+            self.assertEqual(say(k, "보고서"), [*V.SAY, V.SAY_GENRE["보고서"]])
+            self.assertEqual(say(k, "논문"), list(V.SAY))
+            self.assertIn("SAY 세 줄", shown({"kind": k, "run": Path("r"), "genre": "보고서"}))
+            self.assertIn("SAY 두 줄", shown({"kind": k, "run": Path("r"), "genre": "칼럼"}))
 
     def test_symlinked_install(self):
         with tempfile.TemporaryDirectory() as d:
