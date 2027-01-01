@@ -30,12 +30,13 @@ from . import style_vars2_ko as N2
 from . import style_vars_ko as V
 from . import surface_ko as SK
 from .cond_ko import lost_conditions, n_unasserted
+from .join_ko import n_dup, swaps
 from .source_ko import added_claims
 from .measure_ko import CONJ_SET, ending_class, split_sentences
 from .restyle_ko import (MIN_DRAFT_CHARS, MIN_HANGUL, InputError, _check_text, _load_json, _n, _sha, examples_block, hangul_ratio,
                          load_text, mask_contacts, strip_fence)
 
-VERSION = "wlm-restyle-ko 1.11.1"
+VERSION = "wlm-restyle-ko 1.12.2"
 # 시작할 때 사용자에게 그대로 전할 안내. 지침에만 두면 호스트가 빼먹거나 줄여 말해서 코드가 내보낸다(12-26 호스트 확인)
 NOTICE = ("내용은 두고 문체만 바꿉니다. 그래도 뜻이 달라질 수 있어, 마지막에 확인할 곳을 목록으로 보여 드립니다.",
           "초안과 예시 글은 지금 쓰는 AI 모델 회사로 전송됩니다. 예시 글의 이메일과 전화번호는 가리지만 모두 잡지는 못합니다.",
@@ -631,7 +632,7 @@ def apply_edits(b: str, items: list[dict], tasks: dict) -> tuple[str, list[dict]
     reg = dominant_reg(b)
     prot = [m.span() for m in QUOTE_SPAN.finditer(b)]
     for it in items:
-        ph, rep, kind = it.get("구절"), it.get("바꿀 말"), it.get("할 일")
+        ph, rep, kind, swapped = it.get("구절"), it.get("바꿀 말"), it.get("할 일"), False
         if not isinstance(kind, str) or kind not in tasks:
             drop["할 일 밖"] += 1
             continue
@@ -670,13 +671,27 @@ def apply_edits(b: str, items: list[dict], tasks: dict) -> tuple[str, list[dict]
             if _cond_changed(direction, b[ls:le], b[ls:s] + rep + b[e:le]):
                 drop["조건 바뀜"] += 1
                 continue
+            if direction == "join" and per[kind] < k:
+                first, rep = rep, _no_dup(b, used, s, e, ph, rep, lambda r: _kind_ok(kind, direction, ph, r, reg) and not _cond_changed(direction, b[ls:le], b[ls:s] + r + b[e:le]))  # noqa: B023
+                if rep is None:
+                    drop["이음말 겹침"] += 1
+                    continue
+                swapped = first != rep
         if per[kind] >= k:
             drop["개수"] += 1
             continue
         per[kind] += 1
         spans.append((s, e))
-        used.append({"구절": ph, "바꿀 말": rep, "할 일": kind, "span": [s, e]})
+        used.append({"구절": ph, "바꿀 말": rep, "할 일": kind, "span": [s, e]} | ({"이음말 바꿈": True} if swapped else {}))
     return _apply_spans(b, used), used, drop
+
+
+def _no_dup(b: str, used: list[dict], s: int, e: int, ph: str, rep: str, ok=lambda r: True) -> str | None:
+    """문장을 이은 말. 같은 이음말이 잇달아 겹치면("~이며, ~이며,") 이은 자리를 "-고"나 "-며"로 바꾸고, 그래도 겹치면 None.
+    앞서 받은 편집까지 넣고 센다. 세 문장을 두 번에 나눠 이을 때도 겹치기 때문이다. ok: 바꾼 말도 앞의 검사를 다시 통과해야 한다."""
+    put = lambda r: _apply_spans(b, [*used, {"바꿀 말": r, "span": [s, e]}])  # noqa: E731
+    base = n_dup(_apply_spans(b, used))
+    return next((r for r in (rep, *swaps(ph, rep)) if n_dup(put(r)) <= base and ok(r)), None)
 
 
 def _sent_start(b: str, s: int) -> bool:
@@ -733,7 +748,7 @@ def stage1_result(b: str, tasks: list, items: list[dict], entries: dict | None =
             break
     kept = [u for u in used if u["할 일"] in keep]
     return t, {"applied": dict(Counter(u["할 일"] for u in kept)), "dropped": dict(drop), "reverted": [k for k in kinds if k not in keep],
-               "edits": [{k: u[k] for k in ("구절", "바꿀 말", "할 일")}
+               "edits": [{k: u[k] for k in ("구절", "바꿀 말", "할 일", "이음말 바꿈") if k in u}
                          | {"앞": _disp(b[max(0, u["span"][0] - CONTEXT):u["span"][0]]), "뒤": _disp(b[u["span"][1]:u["span"][1] + CONTEXT])} for u in kept]}
 
 
@@ -1094,7 +1109,7 @@ def review_md(items: list[dict], failed_find: bool, splits: list[dict] | None = 
     ok = [it for it in items if it["ok"]]
     no = [it for it in items if not it["ok"]]
     if not items and not failed_find:
-        L.append("초안과 뜻이 달라진 곳을 찾지 못했습니다.")
+        L.append("AI 점검은 초안과 뜻이 달라진 곳을 짚지 않았습니다." + (" 아래는 코드가 따로 찾은 자리이니 읽어 보세요." if conds or claims or splits else ""))
     if ok:
         L += ["문체만 고친 글을 그대로 두고, 승인한 번호의 자리만 코드가 바꿉니다. 중대한 곳을 먼저 보여 줍니다.",
               "‘초안 말로 돌아감’은 고치면 AI 초안의 말투가 다시 들어와 문체가 줄 수 있다는 뜻입니다. 이런 곳은 직접 자기 말로 고쳐도 됩니다.",
@@ -1570,7 +1585,7 @@ def _measure(entries_: dict, text: str) -> dict:
     return out
 
 
-NAMES = {"S3-02": "문단 길이(문단당 문장)", "S2-03": "문장 길이", "P1-02": "구어형 준말 비율", "P4-05": "강조 따옴표(문장당)"}
+NAMES = {"S3-02": "문단 길이(문단당 문장)", "S2-03": "문장 길이(문장당 어절)", "P1-02": "구어형 준말 비율", "P4-05": "강조 따옴표(문장당)"}
 
 
 def _write_report(run: Path, S: dict) -> dict:
@@ -1639,7 +1654,11 @@ def report_md(rep: dict) -> str:
     else:
         L.append(f"- 문장·준말·따옴표: 할 일 {', '.join(f'{t[0]} {t[1]}곳' for t in rep['tasks'])}. 적용 {_kv(ed['applied'])}"
                  + (f", 목표 쪽으로 가지 않아 되돌림 {', '.join(ed['reverted'])}" if ed["reverted"] else "")
-                 + (f", 검사에 걸려 버림 {_kv(ed['dropped'])}" if ed["dropped"] else "") + ".")
+                 + (f", 검사에 걸려 버림 {_kv(ed['dropped'])}" if ed["dropped"] else "") + "."
+                 + ("" if any(ed["applied"].values()) or ed["reverted"] or ed["dropped"] else " AI가 고칠 자리를 내지 않아 그대로 두었습니다."))
+        sw = sum("이음말 바꿈" in x for x in ed.get("edits", []))
+        if sw:
+            L.append(f"- 이음말: 문장을 이으면서 같은 이음말이 겹쳐(\"~이며, ~이며,\") {sw}곳을 '-고'나 '-며'로 바꿨습니다.")
     if long_:
         L.append("- 문장이 그 사람보다 깁니다. 긴 문장을 나누면 뜻이 바뀌는 일이 있어 그대로 두었습니다. 필요하면 직접 나눠 보세요.")
     pa = rep["log"].get("para")

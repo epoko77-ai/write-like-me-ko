@@ -73,6 +73,12 @@ class Conformance(unittest.TestCase):
                 _, used, drop = V.apply_edits(it["글"], [{"할 일": "문장", "구절": it["구절"], "바꿀 말": it["바꿀 말"]}], {"문장": (1, it["방향"])})
                 self.assertEqual((len(used), dict(drop)), (1, {}) if it["기대"] == "받음" else (0, {it["기대"]: 1}))
 
+    def test_join_word(self):
+        for it in C["join_word"]:
+            with self.subTest(it["글"] + str(it["편집"])):
+                new, _, drop = V.apply_edits(it["글"], [{"할 일": "문장", "구절": a, "바꿀 말": b} for a, b in it["편집"]], {"문장": (9, "join")})
+                self.assertEqual((new, dict(drop)), (it["글"], {"이음말 겹침": 1}) if it["기대"] is None else (it["기대"], {}))
+
     def test_lost_condition(self):
         for it in C["lost_condition"]:
             with self.subTest(it["초안"] + " ⇒ " + it["고친 글"]):

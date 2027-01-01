@@ -641,6 +641,26 @@ class TestEditRules(unittest.TestCase):
         self.assertEqual(V._ints(["2", 3]), [2, 3])
 
 
+class TestNoDoubleJoin(unittest.TestCase):
+    """문장을 이으면서 같은 이음말이 겹치면 이음말을 바꾸고, 못 바꾸면 그 잇기를 버린다(v1.12.0)."""
+
+    B = "역은 작다. 길은 좁다. 차는 많다. 비가 오는데, 우산이 없다. 바람이 분다.\n"
+
+    def test_second_join_sees_the_first(self):
+        items = [{"구절": "작다. 길은", "바꿀 말": "작으며, 길은", "할 일": "문장"}, {"구절": "좁다. 차는", "바꿀 말": "좁으며, 차는", "할 일": "문장"},
+                 {"구절": "없다. 바람이", "바꿀 말": "없는데, 바람이", "할 일": "문장"}]
+        t, info = V.stage1_result(self.B, [("문장", 3, "join", "-", 9.0)], items)
+        self.assertEqual(t, "역은 작으며, 길은 좁고, 차는 많다. 비가 오는데, 우산이 없다. 바람이 분다.\n")
+        self.assertEqual((info["applied"], info["dropped"]), ({"문장": 2}, {"이음말 겹침": 1}))
+        self.assertEqual([e.get("이음말 바꿈") for e in info["edits"]], [None, True])
+
+    def test_dropped_join_leaves_room(self):
+        """버린 잇기는 개수에 넣지 않는다. 뒤의 멀쩡한 잇기가 그 자리를 채운다."""
+        items = [{"구절": "없다. 바람이", "바꿀 말": "없는데, 바람이", "할 일": "문장"}, {"구절": "작다. 길은", "바꿀 말": "작고, 길은", "할 일": "문장"}]
+        _, used, drop = V.apply_edits(self.B, items, {"문장": (1, "join")})
+        self.assertEqual(([u["구절"] for u in used], dict(drop)), (["작다. 길은"], {"이음말 겹침": 1}))
+
+
 class TestFailures(Base):
     def test_edit_and_find_give_up(self):
         run, out = self.start()
@@ -678,9 +698,23 @@ class TestFailures(Base):
         self.assertNotIn("CONDS ", out)
         md = (run / "review.md").read_text(encoding="utf-8")
         self.assertIn("[출처-1] 고친 글: “", md)
+        self.assertIn("짚지 않았습니다. 아래는 코드가 따로 찾은 자리", md)
+        self.assertNotIn("아래는", V.review_md([], False))
         self.assertIn("초안: “강가 산책로에는 어르신이 많다.”", md)
         self.assertIn("조사·통계 말이 붙은 듯한 곳: 1곳", (run / "report.md").read_text(encoding="utf-8"))
         self.assertEqual((len(V.claim_items(d, b, [])), V.claim_items(d, b, [{"구절": "많은 것으로 조사되었다", "유형": "근거"}])), (1, []))
+
+    def test_no_edit_reason(self):
+        """AI가 고칠 자리를 하나도 내지 않으면 보고서에 까닭을 적는다(1.12.1에서 Claude Code가 까닭을 지어냄)."""
+        run, out = self.start()
+        out = self.answer(out, DRAFT)
+        self.assertIn("STEP 2", out)
+        out = self.answer(out, '{"고칠 곳": []}')
+        for _ in range(4):
+            if "STEP 4" not in out:
+                out = self.answer(out, "{}")
+        self.answer(out, '{"고칠 곳": []}')
+        self.assertIn("적용 없음. AI가 고칠 자리를 내지 않아 그대로 두었습니다.", (run / "report.md").read_text(encoding="utf-8"))
 
     def test_lost_condition_shown(self):
         """AI가 고쳐 쓰면서 조건을 단정으로 바꾼 곳은, 내용 확인이 짚지 않아도 목록과 CONDS 줄로 보여 준다."""
