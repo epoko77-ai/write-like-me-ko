@@ -29,6 +29,7 @@ from . import profile_ko as PF
 from . import style_vars2_ko as N2
 from . import style_vars_ko as V
 from . import surface_ko as SK
+from . import talk_ko as TK
 from .cond_ko import lost_conditions, n_unasserted
 from .join_ko import n_dup, swaps
 from .source_ko import added_claims
@@ -36,7 +37,7 @@ from .measure_ko import CONJ_SET, ending_class, split_sentences
 from .restyle_ko import (MIN_DRAFT_CHARS, MIN_HANGUL, InputError, _check_text, _load_json, _n, _sha, examples_block, hangul_ratio,
                          load_text, mask_contacts, strip_fence)
 
-VERSION = "wlm-restyle-ko 1.12.3"
+VERSION = "wlm-restyle-ko 1.12.4"
 # 시작할 때 사용자에게 그대로 전할 안내. 지침에만 두면 호스트가 빼먹거나 줄여 말해서 코드가 내보낸다(12-26 호스트 확인)
 NOTICE = ("내용은 두고 문체만 바꿉니다. 그래도 뜻이 달라질 수 있어, 마지막에 확인할 곳을 목록으로 보여 드립니다.",
           "초안과 예시 글은 지금 쓰는 AI 모델 회사로 전송됩니다. 예시 글의 이메일과 전화번호는 가리지만 모두 잡지는 못합니다.",
@@ -330,6 +331,7 @@ def struct_lines(t: str) -> list[str]:
     return [u.strip() for u, k in zip(L["units"], L["kinds"]) if k == "k"]
 
 
+NOTICE_WHY = "글이 아니라 안내문이나 계획서입니다. 파일이나 계획을 만들지 말고 고쳐 쓴 본문 전체를 쓰세요"
 KEEP_WHY = "제목·목록·표 줄이 초안과 다르다. 초안의 이 줄 {n}개를 빠짐없이, 같은 차례로, 글자 그대로 두고 새로 만들지 마라"
 
 
@@ -340,7 +342,12 @@ def keep_struct(draft: str, raw: str) -> str | None:
     have = [u for u, k in zip(B["units"], B["kinds"]) if k == "k"]
     if [x.strip() for x in want] == [x.strip() for x in have]:
         return raw
-    if len(want) != len(have) or any(difflib.SequenceMatcher(None, NS(x), NS(y), autojunk=False).ratio() < 0.5 for x, y in zip(want, have)):
+    k = len(want) - len(have)  # 글의 맨 끝이나 맨 앞에 있던 줄만 빠졌으면 제자리가 분명하므로 코드가 되살린다(1-42: 끝 줄 하나 때문에 22편을 세 번씩 다시 썼다)
+    if k > 0 and A["kinds"][-k:] == ["k"] * k and (r := keep_struct(draft, raw.rstrip() + "\n\n" + "\n".join(x.strip() for x in want[-k:]) + "\n")):
+        return r
+    if k > 0 and A["kinds"][:k] == ["k"] * k and (r := keep_struct(draft, "\n".join(x.strip() for x in want[:k]) + "\n\n" + raw.lstrip())):
+        return r
+    if k or any(difflib.SequenceMatcher(None, NS(x), NS(y), autojunk=False).ratio() < 0.5 for x, y in zip(want, have)):
         return None
     it = iter(want)
     return "".join(s + (next(it) if k == "k" else u) for u, s, k in zip(B["units"], B["seps"], B["kinds"])) + B["tail"]
@@ -1244,6 +1251,8 @@ def start(draft: Path, examples: list[Path], run: Path | None = None, genre: str
     for name, t in [("초안", dr)] + [(f"예시 {i + 1}", e) for i, e in enumerate(raw)]:
         if hangul_ratio(t) < MIN_HANGUL:
             raise InputError(f"{name}이(가) 한국어 글이 아닌 것 같습니다. 한국어만 다룹니다.")
+    if TK.LINK.search(dr):
+        raise InputError("초안이 글이 아니라 AI가 파일을 만들었다고 알리는 안내문으로 보입니다. AI가 쓴 글의 본문을 넣어 주세요. 본문이 맞으면 파일 링크(file://…)를 빼고 다시 시작하세요.")
     norms = {k: v for k, v in load_norms().items() if k in GENRES}
     ex_x = [xall(t) for t in exs]
     auto, dist = pick_genre(ex_x, norms, exs)
@@ -1281,6 +1290,11 @@ def start(draft: Path, examples: list[Path], run: Path | None = None, genre: str
         warn.append("확인 시험은 예시 3편 조건이었습니다. 4~5편이면 그 사람 범위가 넓어져 고칠 곳이 줄 수 있습니다.")
     if len(_n(dr)) > LONG_DRAFT:
         warn.append(f"초안이 깁니다({len(_n(dr)):,}자, 공백 제외). 확인 시험은 2,200자까지였습니다. 긴 글은 AI가 내용을 빠뜨리기 쉬우니 장이나 절로 나눠 넣기를 권합니다.")
+    talk = TK.cut_talk(dr, exs, draft=True)[1]
+    if TK.notice(dr):
+        warn.append(f"초안이 글이 아니라 AI가 쓴 계획서로 보입니다({TK.notice(dr)}). 본문이 맞는지 봐 주세요.")
+    if talk:
+        warn.append("초안 앞뒤에 글이 아니라 AI의 안내말로 보이는 줄이 있습니다: " + ", ".join(f'"{x}"' for x in talk) + ". 고치지 않고 그대로 넣었습니다. 글의 일부가 아니면 빼고 다시 시작하세요.")
     unknown = [iid for iid, e in ent.items() if e.get("status") == "모름"]
     if unknown:
         warn.append(f"예시 글에 근거가 모자라 재지 못한 항목: {', '.join(unknown)}. 이 항목은 고치지 않습니다.")
@@ -1363,16 +1377,19 @@ def _accept(run: Path, S: dict, out: str) -> str:
     stage = S["stage"]
     out = ingest.normalize(out)
     if stage == "rewrite":
-        why = _check_text(out, dr)
+        why = NOTICE_WHY if TK.notice(out, dr) else _check_text(out, dr)
         if why:
             return why
-        raw = strip_fence(out).strip()
+        raw, talk = TK.cut_talk(strip_fence(out).strip(), [dr, *exs])
+        raw = raw.strip()
+        if talk:
+            S["log"]["talk"] = talk
         if _is_report(S) and struct_lines(dr):  # 초안의 제목·목록·표 줄은 코드가 지킨다
             fixed = keep_struct(dr, raw)
             if fixed is None and S["try"] < MAX_TRY:
                 return KEEP_WHY.format(n=len(struct_lines(dr)))
             if fixed is not None and fixed != raw:
-                S["log"]["struct_restored"] = sum(a != b for a, b in zip(struct_lines(dr), struct_lines(raw)))
+                S["log"]["struct_restored"] = sum(x not in struct_lines(raw) for x in struct_lines(dr))
                 raw = fixed
         S["markup"] = S.get("markup", False) or has_markup(raw)
         b = "\n".join(ln.rstrip() for ln in raw.splitlines()) + "\n" if _is_report(S) else para_norm(raw)
@@ -1631,7 +1648,7 @@ def report_md(rep: dict) -> str:
         if not sk["draft_to_b_same"]:
             L.append("- **알림: 제목·목록·표 줄이 초안과 다릅니다.** 세 번 다시 쓰게 했지만 맞지 않았습니다. 이 줄은 초안에서 옮겨 주세요.")
         if rep["log"].get("struct_restored"):
-            L.append(f"- 처음 고쳐 쓸 때 AI가 바꾼 제목·목록·표 줄 {rep['log']['struct_restored']}줄을 코드가 초안의 글자로 되돌렸습니다.")
+            L.append(f"- 처음 고쳐 쓸 때 AI가 바꾸거나 뺀 제목·목록·표 줄 {rep['log']['struct_restored']}줄을 코드가 초안의 글자로 되돌렸습니다.")
     m = rep.get("measure", {})
     cols = [k for k in ("b", "styled", "final") if k in m]
     head = {"b": "고쳐 쓴 글", "styled": "문체 교정 뒤", "final": "최종본"}
@@ -1645,6 +1662,8 @@ def report_md(rep: dict) -> str:
     if ep.get("target"):
         L += ["", f"문단 길이의 범위는 그 사람 글의 평균과 연구 보고서의 일반값을 반씩 섞은 목표({ep['target']:.2f}문장)의 앞뒤 {round((ep['band'][1] / ep['target'] - 1) * 100)}%입니다."]
     L += ["", "## 한 일", ""]
+    if rep["log"].get("talk"):
+        L.append("- AI가 글 앞뒤에 붙인 안내말을 뺐습니다: " + ", ".join(f'"{x}"' for x in rep["log"]["talk"]) + ". 글의 일부였다면 되살려 주세요.")
     ed = rep["log"].get("edit")
     sl, sv = rep["entries"]["S2-03"], (m.get("styled") or {}).get("S2-03", {}).get("value")
     long_ = sl.get("status") != "모름" and sv is not None and sv > sl["band"][1]
